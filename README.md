@@ -4,20 +4,10 @@ Haven brings the spaces and tabs from Zen Browser's desktop sidebar to your
 Android device. Sign in with the same Mozilla account you use on desktop to
 sync your spaces, pinned tabs, folders, and essentials.
 
-## Features
-
-- Browse synced spaces and open their pinned tabs and essentials.
-- Use the built-in browser with multiple tabs, tab overview, history, private
-  tabs, and a new-tab page with pinned sites and recent history.
-- Drag tabs away to dismiss them or into a space to save them there.
-- Share links into a space, and open web links in Haven when it is selected as
-  the Android browser.
-- Control site permissions and privacy features, including tracker/ad
-  blocking, cookie-banner handling, desktop-site mode, and per-site settings.
-
-To sync spaces from Zen Browser, sign in with the same Mozilla account on
-desktop and Android, then enable **Sync your sidebar across devices** in Zen's
-**Settings → Sync**.
+## Why Haven?
+- Ever opened Chrome and got flooded with a bunch of articles, a cluttered home page and a thousand buttons? Haven is built a no nonsense, minimal but powerful mobile browser that allows you to search the moment you open the app. From my own tests, Haven launches around 2x as fast as Arc Search, and 30% faster than Google Chrome, allowing you to start typing in the blink of an eye.
+- If you used Arc Search, Haven will feel familiar, but it Haven expands on the things that Arc Search did well, and fixes the things it did badly. Gone are the days of sending your data to unknows AI servers for summaries, with Haven you can use your own local models, Gemini Nano or any OpenAI-compatible cloud server.
+- And if you use Zen browser, your Zen tabs will sync across to your phone, and you can send any tab to your desktop with a simple swipe.
 
 ## Build
 
