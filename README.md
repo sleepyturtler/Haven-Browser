@@ -79,28 +79,8 @@ The release upload helper is in `scripts/upload-release-apk.sh`. It expects a
 clean checkout, a pushed version tag, and a matching GitHub release. See the
 script's usage before running it.
 
-## Project layout
+### Credits
+- This repo was originally a fork of [Tara Browser by Kjell6](https://github.com/Kjell6/Tara-Browser). A lot of the code comes from that repo.
+- This browser is HEAVILY inspired by Arc Search.
 
-```text
-app/src/main/
-  java/sleepy/haven/browser/
-    data/       Local browser state, preferences, and cached synced data
-    favicon/    Site icon loading and decoding
-    share/      Android share-target activity and UI
-    sync/       Mozilla account sign-in and Zen sidebar sync
-    ui/         Compose screens, browser, components, and theme
-  res/          Android strings, launcher icon, and other resources
-app/src/test/   JVM unit tests
-```
-
-## Engine, extensions and Boosts
-
-- Pages run on **GeckoView** by default (`useGecko=true` in `gradle.properties`). Settings → Advanced
-  switches to the system WebView; the choice is read when the app starts.
-- **Extensions** (Settings → Extensions) are Firefox add-ons installed through GeckoView. Extensions
-  with a toolbar button show it in the 3-dot menu, and its popup opens over the page.
-- **Boosts** (3-dot menu → Boost) change one site's text size, colours, light/dark and removed elements.
-  They run through the built-in extension in `app/src/main/assets/extensions/haven-core/`, which is also
-  how the reader's extraction, the page colour and page zoom reach Gecko pages.
-- The reader extraction script exists twice: `ReaderExtractor.SCRIPT` (WebView) and inside
-  `content.js` (Gecko). Change both together.
+- 
