@@ -6,7 +6,6 @@ import androidx.compose.runtime.produceState
 import sleepy.haven.browser.ui.theme.ZenMenuItem
 import sleepy.haven.browser.ui.browser.FinishedDownload
 import sleepy.haven.browser.ui.browser.DownloadHistory
-import sleepy.haven.browser.engine.HavenEngine
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -232,57 +231,14 @@ internal fun SettingsWebsitesSection(
     }
 }
 
-/** Engine and other settings most people never need. */
-@Composable
-internal fun SettingsAdvancedSection(onOpenAdvanced: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SettingsSectionLabel(stringResource(R.string.settings_section_advanced))
-        ZenListGroup {
-            SettingsNavRow(
-                title = stringResource(R.string.settings_advanced_title),
-                icon = Icons.Outlined.Tune,
-                onClick = onOpenAdvanced,
-            )
-        }
-    }
-}
-
 /** The way into AI controls, on the main page where it can be found. */
 @Composable
 internal fun SettingsAiSection(onOpenAi: () -> Unit) {
-    ZenListGroup {
-        SettingsNavRow(title = "AI controls", icon = Icons.Outlined.Tune, onClick = onOpenAi)
-    }
-}
-
-/** The Advanced page: which engine runs the pages. */
-@Composable
-internal fun SettingsAdvancedBody() {
-    val context = LocalContext.current
-    var gecko by remember { mutableStateOf(HavenEngine.chosen(context)) }
-    val restartNeeded = gecko != HavenEngine.useGecko
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingsSectionLabel(stringResource(R.string.settings_section_ai))
         ZenListGroup {
-            ZenSwitchListItem(
-                headline = stringResource(R.string.settings_engine_gecko),
-                supportingText = stringResource(R.string.settings_engine_gecko_subtitle),
-                icon = Icons.Outlined.Tune,
-                checked = gecko,
-                onCheckedChange = {
-                    gecko = it
-                    HavenEngine.choose(context, it)
-                },
-            )
+            SettingsNavRow(title = stringResource(R.string.ai_controls), icon = Icons.Outlined.Tune, onClick = onOpenAi)
         }
-        Text(
-            text = stringResource(
-                if (restartNeeded) R.string.settings_engine_restart else R.string.settings_engine_note,
-            ),
-            style = MaterialTheme.typography.bodyMedium,
-            color = LocalZenColors.current.ink.copy(alpha = if (restartNeeded) 0.9f else 0.55f),
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
     }
 }
 
@@ -301,8 +257,8 @@ internal fun SettingsDownloadsBody() {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         ZenListGroup {
             ZenSwitchListItem(
-                headline = "Ask where to save files",
-                supportingText = "Off saves straight to Downloads. Images always go there.",
+                headline = stringResource(R.string.downloads_ask_save),
+                supportingText = stringResource(R.string.downloads_ask_save_note),
                 checked = ask,
                 onCheckedChange = {
                     ask = it
@@ -321,15 +277,16 @@ internal fun SettingsDownloadsBody() {
 
         if (ongoing.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingsSectionLabel("Ongoing")
+                SettingsSectionLabel(stringResource(R.string.downloads_ongoing))
                 ZenListGroup {
                     ongoing.forEach { task ->
                         ZenListItem(
                             headline = task.name,
                             supportingText = if (task.state is DownloadState.Downloading) {
-                                downloadPercent(task.fraction)?.let { "Downloading, $it%" } ?: "Downloading"
+                                downloadPercent(task.fraction)?.let { stringResource(R.string.downloads_downloading_percent, it) }
+                                    ?: stringResource(R.string.downloads_downloading)
                             } else {
-                                "Choosing location"
+                                stringResource(R.string.downloads_choosing_location)
                             },
                             leadingContent = {
                                 Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(22.dp))
@@ -337,7 +294,7 @@ internal fun SettingsDownloadsBody() {
                             trailingContent = {
                                 if (task.state is DownloadState.Downloading) {
                                     IconButton(onClick = { BrowserDownloadCentre.cancel(task.id) }) {
-                                        Icon(Icons.Outlined.Close, contentDescription = "Cancel")
+                                        Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.downloads_cancel))
                                     }
                                 }
                             },
@@ -349,11 +306,11 @@ internal fun SettingsDownloadsBody() {
 
         if (recent.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingsSectionLabel("Recent")
+                SettingsSectionLabel(stringResource(R.string.downloads_recent))
                 ZenListGroup {
                     recent.forEach { item -> FinishedDownloadRow(item) }
                     SettingsNavRow(
-                        title = "Clear list",
+                        title = stringResource(R.string.downloads_clear_list),
                         icon = Icons.Outlined.Close,
                         onClick = { DownloadHistory.clear() },
                     )
@@ -375,31 +332,31 @@ private fun FinishedDownloadRow(item: FinishedDownload) {
     ZenListItem(
         headline = item.name,
         supportingText = when {
-            item.failed -> "Failed"
+            item.failed -> stringResource(R.string.downloads_failed)
             else -> listOfNotNull(size?.let { android.text.format.Formatter.formatShortFileSize(context, it) }, ago)
                 .joinToString(", ")
         },
         onClick = {
-            if (!DownloadHistory.showInFiles(context, item)) toast("No file app found")
+            if (!DownloadHistory.showInFiles(context, item)) toast(context.getString(R.string.downloads_no_file_app))
         },
         trailingContent = {
             Box {
                 IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Outlined.Delete, contentDescription = "Delete")
+                    Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.downloads_delete))
                 }
                 ZenMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     ZenMenuGroup(index = 0, count = 1) {
                         ZenMenuItem(
-                            text = { Text("Delete file") },
+                            text = { Text(stringResource(R.string.downloads_delete_file)) },
                             onClick = {
                                 menuOpen = false
-                                if (!DownloadHistory.delete(context, item)) toast("Couldn't delete the file")
+                                if (!DownloadHistory.delete(context, item)) toast(context.getString(R.string.downloads_delete_failed))
                             },
                             index = 0,
                             count = 2,
                         )
                         ZenMenuItem(
-                            text = { Text("Remove from list") },
+                            text = { Text(stringResource(R.string.downloads_remove_from_list)) },
                             onClick = {
                                 menuOpen = false
                                 DownloadHistory.remove(item)
@@ -446,7 +403,7 @@ internal fun SettingsBookmarksBody(onOpenUrl: (String) -> Unit) {
                         IconButton(onClick = { Bookmarks.removeBookmark(context, item.id) }) {
                             Icon(
                                 imageVector = Icons.Outlined.Delete,
-                                contentDescription = "Delete bookmark",
+                                contentDescription = stringResource(R.string.downloads_delete_bookmark),
                                 tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(20.dp),
                             )

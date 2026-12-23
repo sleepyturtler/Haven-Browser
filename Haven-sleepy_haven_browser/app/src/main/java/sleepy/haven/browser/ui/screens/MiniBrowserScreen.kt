@@ -1,12 +1,11 @@
 package sleepy.haven.browser.ui.screens
 
-import sleepy.haven.browser.ui.browser.PrivateBrowsing
+import sleepy.haven.browser.ui.browser.PrivateGuard
 import sleepy.haven.browser.ui.theme.PaperDark
 import sleepy.haven.browser.ui.theme.PrivateInk
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -174,6 +173,8 @@ fun MiniBrowserScreen(
     var newTabPageVisible by rememberSaveable { mutableStateOf(false) }
     var newTabPageFromOverview by rememberSaveable { mutableStateOf(false) }
     var newTabPagePrivate by rememberSaveable { mutableStateOf(false) }
+    /** The lock was passed for this new-tab sheet, so opening a private page needs no second ask. */
+    var newTabPageUnlocked by remember { mutableStateOf(false) }
     val overviewNewTabVisibility = remember { MutableTransitionState(false) }
     overviewNewTabVisibility.targetState =
         showOverview && newTabPageVisible && newTabPageFromOverview
@@ -209,6 +210,13 @@ fun MiniBrowserScreen(
         sleepy.haven.browser.data.Bookmarks.loadLocal(context)
         sleepy.haven.browser.data.Bookmarks.syncWithDesktop(context)
     }
+    // While the tabs view shows the incognito list, private cards are on screen.
+    LaunchedEffect(showOverview, incognito) {
+        PrivateGuard.setTabsViewPrivate(showOverview && incognito)
+    }
+    DisposableEffect(Unit) {
+        onDispose { PrivateGuard.setTabsViewPrivate(false) }
+    }
     /** The space whose desktop tabs are up. */
     var panelSpaceId by remember { mutableStateOf<String?>(null) }
     /** The browser's own history is up. It belongs to the browser, not to a
@@ -226,7 +234,8 @@ fun MiniBrowserScreen(
     LaunchedEffect(searchRequested) {
         if (searchRequested) {
             newTabPageFromOverview = showOverview
-            newTabPagePrivate = pages.active?.isPrivate ?: incognito
+            newTabPagePrivate = if (showOverview) incognito else (pages.active?.isPrivate ?: incognito)
+            newTabPageUnlocked = newTabPagePrivate
             newTabPageVisible = true
             onSearchRequestConsumed()
         }
@@ -321,8 +330,24 @@ fun MiniBrowserScreen(
     fun closeNewTabPage() {
         newTabPageVisible = false
         newTabPageFromOverview = false
+        newTabPageUnlocked = false
         focusManager.clearFocus()
         keyboardController?.hide()
+    }
+
+    /** Turns the new-tab sheet private or back. Turning it on asks for the phone's lock first. */
+    fun toggleNewTabPrivate() {
+        if (newTabPagePrivate) {
+            newTabPagePrivate = false
+            newTabPageUnlocked = false
+        } else {
+            scope.launch {
+                if (PrivateGuard.requestUnlock()) {
+                    newTabPagePrivate = true
+                    newTabPageUnlocked = true
+                }
+            }
+        }
     }
 
     fun transition(fadesOut: Boolean = false, block: suspend CoroutineScope.() -> Unit) {
@@ -664,7 +689,10 @@ fun MiniBrowserScreen(
             it.collapseMenu()
         }
         newTabPageFromOverview = showOverview
-        newTabPagePrivate = pages.active?.isPrivate ?: incognito
+        // In the tabs view the new tab follows the incognito switch on screen,
+        // not the page that happens to be active behind the deck.
+        newTabPagePrivate = if (showOverview) incognito else (pages.active?.isPrivate ?: incognito)
+        newTabPageUnlocked = newTabPagePrivate
         newTabPageVisible = true
         plusMenuOpen = false
         chipsExpanded = false
@@ -677,6 +705,16 @@ fun MiniBrowserScreen(
      */
     fun openPageInNewTab(url: String, title: String? = null) {
         if (url.isBlank()) return
+        // A private page needs the phone's lock before it opens.
+        if (newTabPagePrivate && !newTabPageUnlocked) {
+            scope.launch {
+                if (PrivateGuard.requestUnlock()) {
+                    newTabPageUnlocked = true
+                    openPageInNewTab(url, title)
+                }
+            }
+            return
+        }
         focusManager.clearFocus()
         keyboardController?.hide()
         newTabPageVisible = false
@@ -879,11 +917,9 @@ fun MiniBrowserScreen(
                             }
                             shape = PageCardClip(floatCorner, floatCorner * share, topBand, poseBandCut.value)
                             clip = true
-                            // The same shadow the card has, there from the
-                            // moment the page leaves the screen's edges.
-                            shadowElevation = 7.dp.toPx() / poseScale.value * overviewReveal.value
-                            ambientShadowColor = Color.Black.copy(alpha = 0.3f)
-                            spotShadowColor = Color.Black.copy(alpha = 0.3f)
+                            // No shadow on the moving page: a shadow whose outline
+                            // changes every frame re-tessellates the whole layer and
+                            // drops frames. The card underneath keeps its own.
                         }
                     }
                     .then(if (showOverview) Modifier.clearAndSetSemantics { } else Modifier),
@@ -896,7 +932,7 @@ fun MiniBrowserScreen(
                     onNewPage = ::toggleNewTabPage,
                     showNewTabPage = newTabPageVisible && !newTabPageFromOverview,
                     newTabPagePrivate = newTabPagePrivate,
-                    onToggleNewTabPrivate = { newTabPagePrivate = !newTabPagePrivate },
+                    onToggleNewTabPrivate = { toggleNewTabPrivate() },
                     onOpenNewTabTarget = { openPageInNewTab(it) },
                     onDismissNewTabPage = ::closeNewTabPage,
                     currentSpace = currentSpace,
@@ -1002,7 +1038,7 @@ fun MiniBrowserScreen(
                 onOpen = { openPageInNewTab(it) },
                 onSubmit = { openPageInNewTab(formatBrowserInput(it)) },
                 isPrivate = newTabPagePrivate,
-                onTogglePrivate = { newTabPagePrivate = !newTabPagePrivate },
+                onTogglePrivate = { toggleNewTabPrivate() },
                 onDismiss = ::closeNewTabPage,
             )
         }
@@ -1043,15 +1079,27 @@ fun MiniBrowserScreen(
                         },
                 )
             }
-            if (PrivateBrowsing.isSupported && !newTabPageVisible) {
+            if (!newTabPageVisible) {
                 TabsIncognitoSwitch(
                     incognito = incognito,
                     onChange = { toIncognito ->
                         if (toIncognito != incognito) {
-                            incognito = toIncognito
-                            chipsExpanded = false
-                            sendingCardId = null
-                            deckGeneration++
+                            if (toIncognito) {
+                                // Private tabs ask for the phone's lock first.
+                                scope.launch {
+                                    if (PrivateGuard.requestUnlock()) {
+                                        incognito = true
+                                        chipsExpanded = false
+                                        sendingCardId = null
+                                        deckGeneration++
+                                    }
+                                }
+                            } else {
+                                incognito = false
+                                chipsExpanded = false
+                                sendingCardId = null
+                                deckGeneration++
+                            }
                         }
                     },
                     modifier = Modifier
@@ -1158,7 +1206,7 @@ fun MiniBrowserScreen(
                     TextButton(
                         onClick = {
                             confirmCloseAll = false
-                            pages.closeAll()
+                            pages.closeAll(incognito)
                         },
                         shapes = ButtonDefaults.shapes(),
                     ) {

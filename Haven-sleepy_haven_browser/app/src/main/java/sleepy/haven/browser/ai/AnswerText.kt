@@ -25,11 +25,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import sleepy.haven.browser.R
 import sleepy.haven.browser.ui.theme.LocalZenColors
 
 private val ITEM = Regex("^\\s*([-*+\u2022]|\\d+[.)])\\s+(.*)$")
@@ -156,7 +158,7 @@ fun AnswerText(text: String, enabled: Boolean, streaming: Boolean = false, onIte
                     Text(styled, Modifier.weight(1f), color = zen.ink, lineHeight = 23.sp)
                     Icon(
                         Icons.Rounded.ArrowOutward,
-                        contentDescription = "Show on page",
+                        contentDescription = stringResource(R.string.ai_show_on_page),
                         modifier = Modifier.padding(start = 8.dp).size(24.dp)
                             .clip(CircleShape).background(zen.lift).padding(4.dp),
                         tint = zen.ink60,

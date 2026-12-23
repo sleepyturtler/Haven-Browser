@@ -3,12 +3,8 @@ package sleepy.haven.browser.ui.browser
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.Message
-import android.webkit.WebView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -30,31 +26,17 @@ import sleepy.haven.browser.data.historyAddress
 import sleepy.haven.browser.sync.ZenSpaces
 import sleepy.haven.browser.ui.BrowserRepository
 import sleepy.haven.browser.util.PageTitle
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
-import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONTokener
-
-private const val TITLE_LOOKUP_MS = 1_000L
-
-/** A long article takes longer to extract than a title to look up. */
-private const val READER_EXTRACTION_MS = 5_000L
-private const val HIGHLIGHT_MS = 3_000L
 
 /**
  * The live side of one open page: its chrome state, its blocking and, while it
- * is awake, its WebView. Survives the Activity, so a theme change or a rotation
- * only rebuilds the WebView from [history].
+ * is awake, its Gecko page. Survives the Activity, so a theme change or a
+ * rotation only rebuilds the view from the saved state.
  */
 class PageSession(
     val id: String,
@@ -71,21 +53,19 @@ class PageSession(
         created
     }
 
-    var webView by mutableStateOf<WebView?>(null)
-
-    /** The page on GeckoView, when the build uses it. At most one of this and [webView] is set. */
+    /** The page on GeckoView while the page is awake. */
     var gecko by mutableStateOf<sleepy.haven.browser.engine.GeckoPage?>(null)
 
-    /** Whether an engine is running this page: false for a sleeping page. */
-    val hasLiveEngine: Boolean get() = webView != null || gecko != null
+    /** Whether Gecko is running this page: false for a sleeping page. */
+    val hasLiveEngine: Boolean get() = gecko != null
 
-    fun engineCanGoBack(): Boolean = webView?.canGoBack() ?: gecko?.canGoBack ?: false
-    fun engineGoBack() { webView?.goBack() ?: gecko?.goBack() }
-    fun engineGoForward() { webView?.goForward() ?: gecko?.goForward() }
-    fun engineStop() { webView?.stopLoading() ?: gecko?.stop() }
-    fun engineReload() { webView?.reload() ?: gecko?.reload() }
-    fun engineLoad(url: String) { webView?.loadUrl(url) ?: gecko?.load(url) }
-    fun engineUrl(): String? = webView?.url ?: gecko?.url?.takeIf { it.isNotEmpty() }
+    fun engineCanGoBack(): Boolean = gecko?.canGoBack ?: false
+    fun engineGoBack() { gecko?.goBack() }
+    fun engineGoForward() { gecko?.goForward() }
+    fun engineStop() { gecko?.stop() }
+    fun engineReload() { gecko?.reload() }
+    fun engineLoad(url: String) { gecko?.load(url) }
+    fun engineUrl(): String? = gecko?.url?.takeIf { it.isNotEmpty() }
     /** The page as it last looked, for the overview. */
     var shot by mutableStateOf<ImageBitmap?>(null)
     /** Bumped when [shot] is let go, so a load still under way does not bring it back. */
@@ -97,24 +77,16 @@ class PageSession(
     var shotDropWanted = false
     /** True when [shot] is the picture on disk, so letting go of it loses nothing. */
     var shotStored = false
-    /** Bumped each time the WebView first draws a new page (onPageCommitVisible). */
+    /** Bumped each time the page first draws a new document. */
     var paintCount by mutableIntStateOf(0)
     /** Bumped to reload after a blocking change. */
     var blockingReload by mutableIntStateOf(0)
-    /** A crashed renderer takes its WebView with it; a new key builds a fresh one. */
+    /** A crashed renderer takes its page with it; a new key builds a fresh one. */
     var webViewGeneration by mutableIntStateOf(0)
-    /** Scroll offset to put back after a reload finishes. */
-    var reloadScroll: Int? = null
-    /** The back and forward list while the page has no WebView. */
-    var history: Bundle? = null
-    /** A kept page's history file has been read into [history], or never needs to be. */
-    var historyLoaded = false
     /** A Gecko page's back and forward list while the page is asleep, as text. */
     var geckoState: String? = null
     /** A kept Gecko page's state file has been read into [geckoState], or never needs to be. */
     var geckoStateLoaded = false
-    /** `window.open` waiting for this page's WebView. */
-    var pendingPopup: Message? = null
     /** A new page goes straight into the address field, once. */
     var opensWithSearch = false
     /** Private: see [OpenPage.privateProfile]. */
@@ -140,7 +112,7 @@ class PageSession(
     /** The saved logins offered for the focused field, shown above the keyboard. */
     var loginChoices by mutableStateOf<sleepy.haven.browser.engine.LoginChoices?>(null)
 
-    /** The WebView is gone: its questions end with it. */
+    /** The page is gone: its questions end with it. */
     fun dismissPrompts() {
         loginChoices?.dismiss()
         loginChoices = null
@@ -151,64 +123,26 @@ class PageSession(
 
     init {
         viewModel.documentTitle = documentTitle@{
-            val view = webView ?: return@documentTitle gecko?.title?.takeIf { it.isNotBlank() }
-            // A WebView destroyed in the meantime never answers, and the pin
-            // waiting on it must still save with the title it already has.
-            withTimeoutOrNull(TITLE_LOOKUP_MS) {
-                suspendCancellableCoroutine { continuation ->
-                    view.post {
-                        if (!continuation.isActive) return@post
-                        view.evaluateJavascript(PageTitle.DOCUMENT_TITLE_SCRIPT) { raw ->
-                            if (continuation.isActive) {
-                                continuation.resume(PageTitle.pickJsPayload(raw, view.url))
-                            }
-                        }
-                    }
-                }
-            }
+            gecko?.title?.takeIf { it.isNotBlank() }
         }
         viewModel.readerPayload = reader@{
-            val view = webView ?: return@reader gecko?.let { sleepy.haven.browser.engine.ext.HavenCore.readerPayload(it) }
-            // Same as the title: a WebView destroyed mid-request never answers,
-            // and the reader must not stay loading for good.
-            withTimeoutOrNull(READER_EXTRACTION_MS) {
-                suspendCancellableCoroutine { continuation ->
-                    view.post {
-                        if (!continuation.isActive) return@post
-                        view.evaluateJavascript(ReaderExtractor.jsonScript) { raw ->
-                            if (!continuation.isActive) return@evaluateJavascript
-                            val payload = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull()
-                            continuation.resume(payload)
-                        }
-                    }
-                }
-            }
+            gecko?.let { sleepy.haven.browser.engine.ext.HavenCore.readerPayload(it) }
         }
         viewModel.highlightText = highlight@{ text, anchor, delayMs ->
-            val view = webView ?: return@highlight gecko?.let {
+            gecko?.let {
                 sleepy.haven.browser.engine.ext.HavenCore.highlight(it, text, anchor, delayMs)
-            } ?: false
-            withTimeoutOrNull(HIGHLIGHT_MS) {
-                suspendCancellableCoroutine { continuation ->
-                    view.post {
-                        if (!continuation.isActive) return@post
-                        view.evaluateJavascript(
-                            sleepy.haven.browser.ai.SourceHighlight.script(text, anchor, delayMs),
-                        ) { raw -> if (continuation.isActive) continuation.resume(raw == "true") }
-                    }
-                }
             } ?: false
         }
     }
 }
 
 /**
- * The open pages' WebViews and chrome state, on top of [store].
+ * The open pages' Gecko pages and chrome state, on top of [store].
  *
  * The pages live here and not in the browser screen, so they outlast it, the
- * way tabs outlast a browser window. Only
- * the most recently used pages hold a WebView, listed in [live]; the others
- * sleep with their history and wake when they are shown.
+ * way tabs outlast a browser window. Only the most recently used pages hold a
+ * live engine, listed in [live]; the others sleep with their saved state and
+ * wake when they are shown.
  */
 class BrowserPages(
     private val context: Context,
@@ -222,10 +156,10 @@ class BrowserPages(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
-    /** The sessions that hold a WebView, the one on screen included. */
+    /** The sessions that hold a Gecko page, the one on screen included. */
     val live = mutableStateListOf<PageSession>()
 
-    /** Most recently used last; decides which WebView goes next. */
+    /** Most recently used last; decides which live page goes next. */
     private val recent = ArrayList<PageSession>()
 
     /** The session on screen. Compose state, so a swipe can end in one frame. */
@@ -238,18 +172,10 @@ class BrowserPages(
     /** Whether the app has an account right now: no pin path runs without one. */
     private var signedIn: Boolean = true
 
-    /** Told when a page's WebView goes, so the files it was reading end too. */
+    /** Told when a page's live view goes, so the files it was reading end too. */
     var onPageLeft: ((String) -> Unit)? = null
 
     init {
-        // Private pages that stayed, on a WebView that has since lost its
-        // profiles (an older one put back): they cannot open privately, so
-        // they close rather than load into the phone's own data. Before the
-        // removal callback is set: nothing of them is in memory yet, and
-        // there is no profile to delete without profile support.
-        if (store.privateProfiles().isNotEmpty() && !PrivateBrowsing.isSupported) {
-            store.pages.value.filter { it.isPrivate }.forEach { store.close(it.id) }
-        }
         // "Keep only chosen pages": the others do not come back after a restart.
         // Before the removal callback: what it touches is not set up yet.
         if (keepsOnlyChosenPages()) removeUnchosen()
@@ -258,10 +184,7 @@ class BrowserPages(
             recent.removeAll { it.id == id }
             sessions.remove(id)
             shotBitmaps.remove(id)
-            // A private page takes its website data with it, however it went.
-            PrivateBrowsing.releaseAllExcept(store.privateProfiles())
         }
-        PrivateBrowsing.startUp(store.privateProfiles())
     }
 
     /** The account came or went; every page's pin path follows it. */
@@ -303,7 +226,7 @@ class BrowserPages(
         val session = PageSession(id, viewModel, page.url)
         session.makePrivate(page.privateProfile)
         if (page.isKept) {
-            // The history file is read once a WebView asks for it ([takeHistory]).
+            // The state file is read once the page asks for it ([takeGeckoState]).
             // Coming back to a page is not visiting it again.
             session.lastVisit = historyAddress(page.url)
         }
@@ -311,16 +234,12 @@ class BrowserPages(
     }
 
     /** Opens a page and puts it on screen. */
-    fun open(url: String?, title: String? = null, openedFromSpace: Boolean = false, openerId: String? = null, popup: Message? = null): PageSession {
+    fun open(url: String?, title: String? = null, openedFromSpace: Boolean = false, openerId: String? = null): PageSession {
         leaveScreen(store.activeId.value)
-        // A page opened from a private one is private too, with data of its
-        // own. A popup shares its opener's: its sign-in is for that page.
-        val privateProfile = openerId?.let(store::page)?.privateProfile?.let {
-            if (popup != null) it else PrivateBrowsing.newProfile()
-        }
+        // A page opened from a private one is private too, with data of its own.
+        val privateProfile = openerId?.let(store::page)?.privateProfile?.let { PrivateBrowsing.newProfile() }
         val page = store.open(url.orEmpty(), title.orEmpty(), openedFromSpace, openerId, privateProfile)
         val session = makeSession(page)
-        session.pendingPopup = popup
         session.opensWithSearch = false
         sessions[page.id] = session
         bringLive(session)
@@ -389,14 +308,12 @@ class BrowserPages(
         session.viewModel.commitPendingPinSave()
         session.viewModel.collapseMenu()
         saveHistory(session)
-        session.webView?.pausePage()
     }
 
     private fun bringLive(session: PageSession) {
         if (session !in live) live.add(session)
         recent.remove(session)
         recent.add(session)
-        session.webView?.onResume()
         // The pages beside the active one stay: they are the next swipe, and
         // waking one again is what makes a switch slow.
         val (before, after) = store.neighbours()
@@ -440,7 +357,6 @@ class BrowserPages(
                 if (session !in live) live.add(session)
                 recent.remove(session)
                 recent.add(0, session)
-                session.webView?.onResume()
             }
         }
         // No picture of the active page here: reading its pixels back stalls
@@ -465,16 +381,15 @@ class BrowserPages(
     }
 
     /**
-     * Turns a new page private or back. Its WebView belongs to the other
+     * Turns a new page private or back. Its Gecko page belongs to the other
      * profile, so a fresh one takes its place.
      */
     fun setPrivate(session: PageSession, isPrivate: Boolean) {
-        if (session.isPrivate == isPrivate || !PrivateBrowsing.isSupported) return
+        if (session.isPrivate == isPrivate) return
         val profile = if (isPrivate) PrivateBrowsing.newProfile() else null
         session.makePrivate(profile)
         store.setPrivate(session.id, profile)
         session.webViewGeneration++
-        if (!isPrivate) PrivateBrowsing.releaseAllExcept(store.privateProfiles())
     }
 
     fun closeAll() {
@@ -485,6 +400,14 @@ class BrowserPages(
         // Nothing of the pages stays in memory either: this is the reader
         // closing every page, not a sign-out.
         shotBitmaps.clear()
+        syncActive()
+    }
+
+    /** Closes every page in one list: the normal pages, or the private ones. */
+    fun closeAll(private: Boolean) {
+        val ids = store.pages.value.filter { it.isPrivate == private }.map { it.id }
+        if (ids.isEmpty()) return
+        ids.forEach { store.close(it) }
         syncActive()
     }
 
@@ -500,17 +423,6 @@ class BrowserPages(
     /** Back on a page a link opened, with no history left in it. */
     fun canReturnToOpener(id: String): Boolean = store.page(id)?.openerId != null
 
-    /** Called as a WebView goes: a kept page's history stays with the page. */
-    fun webViewReleased(session: PageSession, view: WebView) {
-        if (session.webView === view) {
-            session.dismissPrompts()
-            saveHistory(session)
-            session.webView = null
-            // A file the page was still reading has nowhere to land now.
-            onPageLeft?.invoke(session.id)
-        }
-    }
-
     /**
      * The browser is closing. What happens to each page is the store's call.
      * [captured]: the page on screen was already shot while it still showed —
@@ -522,10 +434,9 @@ class BrowserPages(
         sessions.values.forEach {
             it.viewModel.commitPendingPinSave()
             saveHistory(it)
-            it.webView?.pausePage()
         }
         store.endSession(keepEveryPage = true, ::exit)
-        // Kept pages let go of their WebViews; the history is saved on release.
+        // Kept pages let go of their live views; the state is saved on release.
         live.clear()
         recent.clear()
         syncActive()
@@ -615,43 +526,15 @@ class BrowserPages(
         return OpenPagesStore.PageExit(
             failed = state?.pageError != null,
             pinnedHere = PageTitle.sameDocument(page.pinnedUrl.orEmpty(), page.url),
-            browsedAway = session?.webView?.canGoBack() ?: (state?.canGoBack == true),
+            browsedAway = state?.canGoBack == true,
         )
     }
 
     // MARK: - History
 
-    /** Reads a kept page's history file, once, if nothing newer is in memory. */
-    private fun loadHistory(session: PageSession) {
-        if (session.historyLoaded) return
-        session.historyLoaded = true
-        if (session.history == null && store.page(session.id)?.isKept == true) {
-            session.history = readHistory(store.historyFile(session.id))
-        }
-    }
-
-    /** The back and forward list a new WebView starts from; the WebView holds it from then on. */
-    fun takeHistory(session: PageSession): Bundle? {
-        loadHistory(session)
-        return session.history.also { session.history = null }
-    }
-
-    /** Takes the WebView or Gecko back and forward list while it still has one. */
+    /** Takes the Gecko page's back and forward list while it still has one. */
     fun saveHistory(session: PageSession) {
         session.gecko?.saveState()?.let { saveGeckoState(session, it) }
-        val view = session.webView
-        // A sleeping page holds what its WebView gave up. One whose history
-        // was never read has nothing here: its file is already current.
-        val bundle = if (view != null) {
-            Bundle().takeIf { runCatching { view.saveState(it) }.getOrNull() != null }
-        } else {
-            session.history
-        } ?: return
-        session.history = bundle
-        if (store.page(session.id)?.isKept == true) {
-            val file = store.historyFile(session.id)
-            writeKept(session.id, file) { writeHistory(file, bundle) }
-        }
     }
 
     /** A Gecko page's saved back/forward list, read once; the page holds it from then on. */
@@ -692,45 +575,27 @@ class BrowserPages(
     // MARK: - Pictures
 
     /**
-     * Draws what the page shows right now. Only the WebView is drawn, so the
-     * bar and menus never end up in it.
+     * Draws what the page shows right now. Gecko hands over the pixels of
+     * the page itself, so the bar and menus never end up in it.
      */
     fun capture(session: PageSession) {
-        val view = session.webView
-        if (view == null) {
-            captureGecko(session)
-            return
-        }
-        val width = view.width
-        val height = view.height
-        if (width <= 0 || height <= 0) return
-        val scale = minOf(1f, SHOT_WIDTH_PX.toFloat() / width)
-        val bitmap = runCatching {
-            Bitmap.createBitmap((width * scale).toInt(), (height * scale).toInt(), Bitmap.Config.RGB_565)
-        }.getOrNull() ?: return
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(android.graphics.Color.WHITE)
-        canvas.scale(scale, scale)
-        // A WebView draws in page coordinates; move to what is on screen.
-        canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
-        runCatching { view.draw(canvas) }
-        storeShot(session, bitmap)
-    }
-
-    /** The same picture from a Gecko page, which hands over its own pixels. */
-    private fun captureGecko(session: PageSession) {
         val page = session.gecko ?: return
         page.capture { picture ->
             if (picture == null || picture.width <= 0) return@capture
-            val scale = minOf(1f, SHOT_WIDTH_PX.toFloat() / picture.width)
-            val scaled = if (scale < 1f) {
-                runCatching {
-                    Bitmap.createScaledBitmap(picture, (picture.width * scale).toInt(), (picture.height * scale).toInt(), true)
-                }.getOrNull() ?: picture
-            } else {
-                picture
+            // Scaling a full-screen screenshot takes a few dozen milliseconds:
+            // keep it off the main thread so the tabs view's opening move does
+            // not drop frames while the card's picture is prepared.
+            io.launch {
+                val scale = minOf(1f, SHOT_WIDTH_PX.toFloat() / picture.width)
+                val scaled = if (scale < 1f) {
+                    runCatching {
+                        Bitmap.createScaledBitmap(picture, (picture.width * scale).toInt(), (picture.height * scale).toInt(), true)
+                    }.getOrNull() ?: picture
+                } else {
+                    picture
+                }
+                launchOnMain { storeShot(session, scaled) }
             }
-            storeShot(session, scaled)
         }
     }
 
@@ -843,8 +708,8 @@ class BrowserPages(
     /**
      * A card far from the deck's focus lets go of its picture, but only when
      * the disk can give it back: the page is kept, its picture is written and
-     * no newer one is on its way. The page on screen and pages with a WebView
-     * keep theirs.
+     * no newer one is on its way. The page on screen and pages with a live
+     * engine keep theirs.
      */
     fun dropShot(session: PageSession) {
         val id = session.id
@@ -876,7 +741,7 @@ class BrowserPages(
     }
 
     companion object {
-        /** Pages with a live WebView, the one on screen included. */
+        /** Pages with a live engine, the one on screen included. */
         const val LIVE_LIMIT = 4
 
         /** How long a page swiped to has to stay on to count as the current one. */
@@ -898,60 +763,5 @@ class BrowserPages(
                     repository,
                 ).also { shared = it }
             }
-
-        private fun writeHistory(file: File, bundle: Bundle) {
-            runCatching {
-                file.parentFile?.mkdirs()
-                val temp = File(file.path + ".tmp")
-                temp.writeBytes(encodeHistory(bundle))
-                temp.renameTo(file)
-            }
-        }
-
-        private fun readHistory(file: File): Bundle? {
-            if (!file.exists()) return null
-            return runCatching { decodeHistory(file.readBytes()) }.getOrNull()
-        }
-
-        /**
-         * `saveState` fills a Bundle with one byte array. The array is written
-         * as it is, so nothing depends on how a Bundle is stored; a file the
-         * WebView no longer accepts just reopens the page at its address.
-         */
-        private fun encodeHistory(bundle: Bundle): ByteArray {
-            val out = ByteArrayOutputStream()
-            DataOutputStream(out).use { data ->
-                val entries = bundle.keySet().mapNotNull { key ->
-                    @Suppress("DEPRECATION")
-                    (bundle.get(key) as? ByteArray)?.let { key to it }
-                }
-                data.writeInt(entries.size)
-                for ((key, value) in entries) {
-                    data.writeUTF(key)
-                    data.writeInt(value.size)
-                    data.write(value)
-                }
-            }
-            return out.toByteArray()
-        }
-
-        private fun decodeHistory(raw: ByteArray): Bundle {
-            val bundle = Bundle()
-            DataInputStream(ByteArrayInputStream(raw)).use { data ->
-                repeat(data.readInt()) {
-                    val key = data.readUTF()
-                    val value = ByteArray(data.readInt())
-                    data.readFully(value)
-                    bundle.putByteArray(key, value)
-                }
-            }
-            return bundle
-        }
     }
-}
-
-/** The page leaves the screen: sound and video stop with it. */
-internal fun WebView.pausePage() {
-    evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(m){m.pause()})", null)
-    onPause()
 }

@@ -46,6 +46,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import sleepy.haven.browser.R
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -178,7 +180,7 @@ fun AiSheet(viewModel: MiniBrowserViewModel, url: String, isPrivate: Boolean) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
-            edit { it.copy(answer = e.message ?: "The request failed.") }
+            edit { it.copy(answer = e.message ?: context.getString(R.string.ai_request_failed)) }
         } finally {
             edit { it.copy(busy = false, stage = "") }
             running--
@@ -188,13 +190,13 @@ fun AiSheet(viewModel: MiniBrowserViewModel, url: String, isPrivate: Boolean) {
     /** Tucks the chat away and scrolls the page to the text the bullet was written from. */
     fun showSource(bullet: String) {
         scope.launch {
-            note = "Finding the source..."
+            note = context.getString(R.string.ai_source_finding)
             try {
                 // The first line is the title, which is not in the page's own text.
                 val page = pageText()
                 val span = withContext(Dispatchers.Default) { findSource(bullet, page.split("\n").drop(1)) }
                 if (span == null) {
-                    note = "Could not find where this came from on the page."
+                    note = context.getString(R.string.ai_source_not_found)
                     return@launch
                 }
                 // The scrolling starts a moment later, once the chat has slid away.
@@ -202,12 +204,12 @@ fun AiSheet(viewModel: MiniBrowserViewModel, url: String, isPrivate: Boolean) {
                     note = ""
                     minimizedAt = url
                 } else {
-                    note = "Found the passage, but it could not be shown on this page."
+                    note = context.getString(R.string.ai_source_not_shown)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                note = e.message ?: "Could not find the source."
+                note = e.message ?: context.getString(R.string.ai_source_failed)
             }
         }
     }
@@ -315,15 +317,15 @@ private fun AskBar(
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = zen.ink),
             cursorBrush = SolidColor(zen.ink),
             decorationBox = { field ->
-                if (question.isEmpty()) Text("Ask about this page", color = zen.ink45)
+                if (question.isEmpty()) Text(stringResource(R.string.ai_ask_placeholder), color = zen.ink45)
                 field()
             },
         )
         if (question.isBlank() && voiceReady) {
-            Pill("Voice", Modifier.padding(bottom = 7.dp), onClick = onVoice)
+            Pill(stringResource(R.string.ai_voice), Modifier.padding(bottom = 7.dp), onClick = onVoice)
         } else {
             // A question can be sent while an answer is still being written.
-            Pill("Ask", Modifier.padding(bottom = 7.dp), enabled = question.isNotBlank()) {
+            Pill(stringResource(R.string.ai_ask), Modifier.padding(bottom = 7.dp), enabled = question.isNotBlank()) {
                 focus.clearFocus()
                 onAsk()
             }
@@ -352,7 +354,7 @@ private fun BackToChat(onClick: () -> Unit) {
     // Not focusable, so the page behind keeps its touches.
     Popup(popupPositionProvider = position, properties = PopupProperties(focusable = false)) {
         Text(
-            "Back to chat",
+            stringResource(R.string.ai_back_to_chat),
             Modifier.clip(CircleShape).background(zen.ink).clickable(onClick = onClick)
                 .padding(horizontal = 22.dp, vertical = 13.dp),
             color = zen.background,
@@ -374,8 +376,6 @@ private fun Pill(label: String, modifier: Modifier = Modifier, enabled: Boolean 
     )
 }
 
-private val PROVIDERS = mapOf("nano" to "Gemini Nano", "server" to "Your server", "local" to "Local model")
-
 @Composable
 private fun ProviderPicker(selected: String, onSelect: (String) -> Unit) = Box {
     var open by remember { mutableStateOf(false) }
@@ -384,10 +384,13 @@ private fun ProviderPicker(selected: String, onSelect: (String) -> Unit) = Box {
     // Each model on the phone is a choice of its own.
     val models = remember(LocalModelProvider.revision, open) { LocalModelProvider.models(context) }
     val active = remember(LocalModelProvider.revision) { LocalModelProvider.file(context) }
+    val nanoName = stringResource(R.string.ai_provider_nano)
+    val serverName = stringResource(R.string.ai_provider_server)
+    val localName = stringResource(R.string.ai_provider_local)
     val choices = buildList {
-        add("nano" to "Gemini Nano")
-        add("server" to "Your server")
-        if (models.isEmpty()) add("local" to "Local model")
+        add("nano" to nanoName)
+        add("server" to serverName)
+        if (models.isEmpty()) add("local" to localName)
         models.forEach { add("local:${it.name}" to LocalModelProvider.label(it)) }
     }
     val current = if (selected == "local" && models.isNotEmpty()) "local:${active.name}" else selected
@@ -431,24 +434,22 @@ private fun LanguagePicker() {
     }
     Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            "Dictation and voice mode use these. With two, dictation has a chip to switch between them " +
-                "and voice mode guesses which one you are speaking.",
+            stringResource(R.string.ai_voice_languages_note),
             color = zen.ink60,
             style = MaterialTheme.typography.bodySmall,
         )
         if (second != null && SpeechLanguages.guessingOff(context)) {
             Text(
-                "Guessing the language was switched off after a crash, so voice mode uses the main one. " +
-                    "Changing your choice tries it again.",
+                stringResource(R.string.ai_voice_guessing_off),
                 color = zen.coral,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        LanguageDropdown("Language", main, allowNone = false) { code ->
+        LanguageDropdown(stringResource(R.string.ai_language), main, allowNone = false) { code ->
             if (code != null) save(listOfNotNull(code, second?.takeIf { it != code }))
         }
         NaturalVoiceRow(main)
-        LanguageDropdown("Second language", second, allowNone = true) { code ->
+        LanguageDropdown(stringResource(R.string.ai_second_language), second, allowNone = true) { code ->
             save(listOfNotNull(main, code?.takeIf { it != main }))
         }
         if (second != null) NaturalVoiceRow(second)
@@ -459,11 +460,12 @@ private fun LanguagePicker() {
 @Composable
 private fun LanguageDropdown(label: String, value: String?, allowNone: Boolean, onPick: (String?) -> Unit) {
     val zen = LocalZenColors.current
+    val none = stringResource(R.string.ai_none)
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), color = zen.ink)
         Box {
-            Pill((value?.let { SpeechLanguages.name(it) } ?: "None") + "  \u25BE") { open = true }
+            Pill((value?.let { SpeechLanguages.name(it) } ?: none) + "  \u25BE") { open = true }
             ZenMenu(expanded = open, onDismissRequest = { open = false }) {
                 ZenMenuGroup(index = 0, count = 1, transparent = true) {
                     val options: List<String?> = (if (allowNone) listOf<String?>(null) else emptyList()) + SpeechLanguages.ALL
@@ -474,7 +476,7 @@ private fun LanguageDropdown(label: String, value: String?, allowNone: Boolean, 
                                 open = false
                                 onPick(code)
                             },
-                            text = { Text(code?.let { SpeechLanguages.name(it) } ?: "None") },
+                            text = { Text(code?.let { SpeechLanguages.name(it) } ?: none) },
                             index = index,
                             count = options.size,
                             selectedLeadingIcon = { ZenMenuCheck() },
@@ -498,7 +500,7 @@ private fun NaturalVoiceRow(code: String) {
     var error by remember(code) { mutableStateOf("") }
     if (!NaturalVoice.available(code)) {
         Text(
-            "There is no natural voice for ${SpeechLanguages.name(code)} yet, so the phone's own voice speaks it.",
+            stringResource(R.string.ai_voice_no_language_voice, SpeechLanguages.name(code)),
             color = zen.ink45,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -507,14 +509,14 @@ private fun NaturalVoiceRow(code: String) {
     val shown = progress
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text("Natural ${SpeechLanguages.name(code)} voice", color = zen.ink)
+            Text(stringResource(R.string.ai_voice_natural, SpeechLanguages.name(code)), color = zen.ink)
             Text(
                 when {
-                    shown != null -> "Downloading ${(shown * 100).toInt()}%"
+                    shown != null -> stringResource(R.string.ai_voice_downloading, (shown * 100).toInt())
                     error.isNotEmpty() -> error
-                    installed && failed -> "It crashed the app, so the phone's own voice is used. Try it again below."
-                    installed -> "On this phone. Voice mode speaks with it."
-                    else -> "About 70 MB, once. Sounds much more like a person."
+                    installed && failed -> stringResource(R.string.ai_voice_crashed)
+                    installed -> stringResource(R.string.ai_voice_installed)
+                    else -> stringResource(R.string.ai_voice_size)
                 },
                 color = if (error.isNotEmpty() && shown == null) zen.coral else zen.ink45,
                 style = MaterialTheme.typography.bodySmall,
@@ -522,17 +524,17 @@ private fun NaturalVoiceRow(code: String) {
         }
         if (shown == null) {
             if (installed && failed) {
-                Pill("Try again") {
+                Pill(stringResource(R.string.ai_try_again)) {
                     NaturalVoice.retry(context)
                     failed = false
                 }
             } else if (installed) {
-                Pill("Remove") {
+                Pill(stringResource(R.string.ai_remove)) {
                     NaturalVoice.remove(context, code)
                     installed = false
                 }
             } else {
-                Pill("Download") {
+                Pill(stringResource(R.string.ai_download)) {
                     error = ""
                     progress = 0f
                     scope.launch {
@@ -542,7 +544,7 @@ private fun NaturalVoiceRow(code: String) {
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (e: Exception) {
-                            error = e.message ?: "Download failed."
+                            error = e.message ?: context.getString(R.string.ai_download_failed)
                         } finally {
                             progress = null
                         }
@@ -581,21 +583,30 @@ internal fun Field(label: String, value: String, secret: Boolean = false, onChan
 /** The pages under AI controls. */
 enum class AiPage { SUMMARIZE, ASK, VOICE, IMPORT, DOWNLOAD, NANO, SERVER }
 
-private fun runsOn(settings: AiSettings, key: String) =
-    "Runs on " + settings.providerId(key).let { PROVIDERS[it] ?: it }
+@Composable
+private fun runsOn(settings: AiSettings, key: String): String {
+    val id = settings.providerId(key)
+    val label = when (id) {
+        "nano" -> stringResource(R.string.ai_provider_nano)
+        "server" -> stringResource(R.string.ai_provider_server)
+        "local" -> stringResource(R.string.ai_provider_local)
+        else -> id
+    }
+    return stringResource(R.string.ai_runs_on_value, label)
+}
 
 /** Copies a model in from [open] and says how it went through [status]. */
 private fun installModel(context: android.content.Context, scope: CoroutineScope, name: String, status: (String) -> Unit, open: () -> java.io.InputStream) {
     scope.launch {
-        status("Copying...")
+        status(context.getString(R.string.ai_copying))
         status(
             try {
                 withContext(Dispatchers.IO) { LocalModelProvider.install(context, name, open) }
-                "A model is installed."
+                context.getString(R.string.ai_model_added)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                e.message ?: "Could not add the model."
+                e.message ?: context.getString(R.string.ai_model_add_failed)
             },
         )
     }
@@ -618,104 +629,103 @@ fun AiControls(onOpen: (AiPage) -> Unit) {
     val server = settings.baseUrl.substringAfter("://").substringBefore('/')
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Label("Features")
+        Label(stringResource(R.string.ai_features))
         ZenListGroup {
             ZenSplitSwitchListItem(
-                headline = "Summarize page",
+                headline = stringResource(R.string.ai_summarize_page),
                 checked = summarize,
                 onCheckedChange = {
                     summarize = it
                     settings.setEnabled(AiMode.SUMMARIZE, it)
                 },
                 onOpen = { onOpen(AiPage.SUMMARIZE) },
-                supportingText = "Pinch a page to summarize it. " + runsOn(settings, AiMode.SUMMARIZE.name),
+                supportingText = stringResource(R.string.ai_summarize_subtitle, runsOn(settings, AiMode.SUMMARIZE.name)),
             )
             ZenSplitSwitchListItem(
-                headline = "Ask this page",
+                headline = stringResource(R.string.ai_ask_page),
                 checked = ask,
                 onCheckedChange = {
                     ask = it
                     settings.setEnabled(AiMode.ASK, it)
                 },
                 onOpen = { onOpen(AiPage.ASK) },
-                supportingText = "Ask questions about a page. " + runsOn(settings, AiMode.ASK.name),
+                supportingText = stringResource(R.string.ai_ask_subtitle, runsOn(settings, AiMode.ASK.name)),
             )
             ZenSplitSwitchListItem(
-                headline = "Voice",
+                headline = stringResource(R.string.ai_voice),
                 checked = voice,
                 onCheckedChange = {
                     voice = it
                     settings.voice = it
                 },
                 onOpen = { onOpen(AiPage.VOICE) },
-                supportingText = "Talk to a page, dictate, languages and voices. Needs Ask this page.",
+                supportingText = stringResource(R.string.ai_voice_subtitle),
             )
         }
 
         val models = remember(LocalModelProvider.revision, ModelDownload.running) { LocalModelProvider.models(context) }
         if (models.isNotEmpty()) {
             val active = remember(LocalModelProvider.revision) { LocalModelProvider.file(context) }
-            Label("Models on this phone")
+            Label(stringResource(R.string.ai_models_on_phone))
             ZenListGroup {
                 models.forEach { model ->
                     ZenListItem(
                         headline = LocalModelProvider.label(model),
-                        supportingText = "${model.length() / 1_000_000} MB" + if (model == active) ", in use" else "",
+                        supportingText = "${model.length() / 1_000_000} MB" + if (model == active) ", " + stringResource(R.string.ai_in_use) else "",
                         onClick = { scope.launch { LocalModelProvider.select(context, model) } },
                         trailingContent = {
-                            Pill("Delete") { scope.launch { LocalModelProvider.delete(context, model) } }
+                            Pill(stringResource(R.string.ai_delete)) { scope.launch { LocalModelProvider.delete(context, model) } }
                         },
                     )
                 }
             }
         }
 
-        Label("AI models")
+        Label(stringResource(R.string.ai_models))
         ZenListGroup {
             ZenSwitchListItem(
-                headline = "Use the graphics chip",
+                headline = stringResource(R.string.ai_gpu),
                 checked = gpu,
                 onCheckedChange = {
                     gpu = it
                     settings.localGpu = it
                     scope.launch { LocalModelProvider.unload() }
                 },
-                supportingText = (LocalModelProvider.backend.takeIf { it.isNotEmpty() }?.let { "Running on the $it. " }.orEmpty()) +
+                supportingText = (LocalModelProvider.backend.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_running_on, it) + " " }.orEmpty()) +
                     if (settings.localGpuFailed) {
-                        "It crashed the app, so the processor is used instead. Switch this off and on to try it again."
+                        stringResource(R.string.ai_gpu_crashed)
                     } else {
-                        "For local models. It can be faster, but on some phones it freezes the screen while the model " +
-                            "loads. It turns itself off if it ever crashes."
+                        stringResource(R.string.ai_gpu_note)
                     },
             )
             ZenNavListItem(
-                headline = "Import a model",
+                headline = stringResource(R.string.ai_import_model),
                 onClick = { onOpen(AiPage.IMPORT) },
-                supportingText = if (LocalModelProvider.file(context).isFile) "A model is installed." else "No model yet.",
+                supportingText = if (LocalModelProvider.file(context).isFile) stringResource(R.string.ai_model_installed) else stringResource(R.string.ai_no_model),
             )
             ZenNavListItem(
-                headline = "Download models",
+                headline = stringResource(R.string.ai_download_models),
                 onClick = { onOpen(AiPage.DOWNLOAD) },
-                supportingText = if (ModelDownload.running) "Downloading..." else "From a link or from Hugging Face",
+                supportingText = if (ModelDownload.running) stringResource(R.string.ai_downloading) else stringResource(R.string.ai_download_models_subtitle),
             )
             ZenNavListItem(
-                headline = "Gemini Nano",
+                headline = stringResource(R.string.ai_provider_nano),
                 onClick = { onOpen(AiPage.NANO) },
-                supportingText = "Runs on this phone",
+                supportingText = stringResource(R.string.ai_runs_on_phone),
             )
             ZenNavListItem(
-                headline = "Server model",
+                headline = stringResource(R.string.ai_server_model),
                 onClick = { onOpen(AiPage.SERVER) },
-                supportingText = server.ifEmpty { "Not set up" },
+                supportingText = if (server.isEmpty()) stringResource(R.string.ai_not_set_up) else server,
             )
         }
 
-        Label("Turn off")
+        Label(stringResource(R.string.ai_turn_off))
         ZenListGroup {
-            ZenSwitchListItem(headline = "Also erase the API key", checked = wipeKey, onCheckedChange = { wipeKey = it })
+            ZenSwitchListItem(headline = stringResource(R.string.ai_erase_key), checked = wipeKey, onCheckedChange = { wipeKey = it })
             ZenListItem(
-                headline = "Disable all AI features",
-                supportingText = "Gemini Nano storage is in Android Settings > Apps > AICore",
+                headline = stringResource(R.string.ai_disable_all),
+                supportingText = stringResource(R.string.ai_disable_all_note),
                 onClick = {
                     ModelDownload.cancel()
                     scope.launch { LocalModelProvider.unload() }
@@ -737,8 +747,8 @@ fun AiFeaturePage(mode: AiMode) {
     var id by remember { mutableStateOf(settings.providerId(mode.name)) }
     ZenListGroup {
         ZenListItem(
-            headline = "Runs on",
-            supportingText = "Where the answer is written",
+            headline = stringResource(R.string.ai_runs_on),
+            supportingText = stringResource(R.string.ai_runs_on_answer_note),
             trailingContent = { ProviderPicker(id) { id = it; settings.setProvider(mode.name, it) } },
         )
     }
@@ -755,28 +765,27 @@ fun AiVoicePage() {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ZenListGroup {
             ZenSwitchListItem(
-                headline = "Voice mode",
+                headline = stringResource(R.string.ai_voice_mode),
                 checked = voice,
                 onCheckedChange = {
                     voice = it
                     settings.voice = it
                 },
-                supportingText = "Talk to a page hands-free. Needs Ask this page to be on.",
+                supportingText = stringResource(R.string.ai_voice_mode_subtitle),
             )
             ZenListItem(
-                headline = "Runs on",
-                supportingText = "Where the spoken answers are written",
+                headline = stringResource(R.string.ai_runs_on),
+                supportingText = stringResource(R.string.ai_runs_on_spoken_note),
                 trailingContent = { ProviderPicker(id) { id = it; settings.setProvider("voice", it) } },
             )
         }
 
-        Label("Languages and voices")
+        Label(stringResource(R.string.ai_languages_and_voices))
         LanguagePicker()
 
-        Label("Dictation")
+        Label(stringResource(R.string.ai_dictation))
         Text(
-            "Dictation in the address bar and in fields uses the phone's own speech recognizer where it has " +
-                "the language, and Whisper where it does not. Both stay on this phone.",
+            stringResource(R.string.ai_dictation_note),
             Modifier.padding(horizontal = 4.dp),
             color = zen.ink60,
             style = MaterialTheme.typography.bodySmall,
@@ -784,7 +793,7 @@ fun AiVoicePage() {
 
         val exits = remember { ExitReasons.recent(context) }
         if (exits.isNotEmpty()) {
-            Label("How the app last closed")
+            Label(stringResource(R.string.ai_exit_reasons))
             ZenListGroup {
                 exits.forEach { ZenListItem(headline = it) }
             }
@@ -804,23 +813,26 @@ fun AiImportPage() {
     val context = LocalContext.current
     val zen = LocalZenColors.current
     val scope = rememberCoroutineScope()
-    var status by remember {
-        mutableStateOf(if (LocalModelProvider.file(context).isFile) "A model is installed." else "No model yet.")
+    val initialStatus = if (LocalModelProvider.file(context).isFile) {
+        stringResource(R.string.ai_model_installed)
+    } else {
+        stringResource(R.string.ai_no_model)
     }
+    var status by remember { mutableStateOf(initialStatus) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) installModel(context, scope, fileName(context, uri), { status = it }) { context.contentResolver.openInputStream(uri)!! }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "Use a model file you already have, in the .litertlm format. It is copied into the app.",
+            stringResource(R.string.ai_import_note),
             Modifier.padding(horizontal = 4.dp),
             color = zen.ink60,
             style = MaterialTheme.typography.bodySmall,
         )
         ZenListGroup {
             ZenListItem(
-                headline = "Choose a .litertlm file",
-                supportingText = if (LocalModelProvider.file(context).isFile && !ModelDownload.running) "A model is installed." else status,
+                headline = stringResource(R.string.ai_choose_file),
+                supportingText = if (LocalModelProvider.file(context).isFile && !ModelDownload.running) stringResource(R.string.ai_model_installed) else status,
                 enabled = !ModelDownload.running,
                 onClick = { pick.launch(arrayOf("*/*")) },
             )
@@ -836,11 +848,11 @@ fun AiDownloadPage() {
     var modelUrl by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Label("From a link")
+        Label(stringResource(R.string.ai_from_link))
         ZenListGroup {
-            Field("Download link (https)", modelUrl) { modelUrl = it }
+            Field(stringResource(R.string.ai_download_link), modelUrl) { modelUrl = it }
             ZenListItem(
-                headline = "Download model",
+                headline = stringResource(R.string.ai_download_model),
                 supportingText = status.ifEmpty { null },
                 enabled = modelUrl.startsWith("https://") && !ModelDownload.running,
                 onClick = { installModel(context, scope, android.net.Uri.parse(modelUrl).lastPathSegment.orEmpty(), { status = it }) {
@@ -855,12 +867,13 @@ fun AiDownloadPage() {
 /** Gemini Nano: the model that comes with the phone. */
 @Composable
 fun AiNanoPage() {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("") }
     ZenListGroup {
         ZenListItem(
-            headline = "Check or download",
-            supportingText = status.ifEmpty { "Runs on this phone" },
+            headline = stringResource(R.string.ai_check_or_download),
+            supportingText = if (status.isEmpty()) stringResource(R.string.ai_runs_on_phone) else status,
             onClick = {
                 scope.launch {
                     try {
@@ -868,7 +881,7 @@ fun AiNanoPage() {
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (e: Exception) {
-                        status = e.message ?: "Gemini Nano failed."
+                        status = e.message ?: context.getString(R.string.ai_nano_failed)
                     }
                 }
             },
@@ -887,22 +900,22 @@ fun AiServerPage() {
     var key by remember { mutableStateOf(settings.apiKey) }
     var result by remember { mutableStateOf("") }
     ZenListGroup {
-        Field("Base URL", base) { base = it; settings.baseUrl = it }
-        Field("Model", model) { model = it; settings.model = it }
-        Field("API key", key, secret = true) { key = it; settings.apiKey = it }
+        Field(stringResource(R.string.ai_base_url), base) { base = it; settings.baseUrl = it }
+        Field(stringResource(R.string.ai_model), model) { model = it; settings.model = it }
+        Field(stringResource(R.string.ai_api_key), key, secret = true) { key = it; settings.apiKey = it }
         ZenListItem(
-            headline = "Test key",
-            supportingText = result.ifEmpty { "Page text is sent to this server" },
+            headline = stringResource(R.string.ai_test_key),
+            supportingText = if (result.isEmpty()) stringResource(R.string.ai_server_note) else result,
             onClick = {
                 scope.launch {
-                    result = "Testing..."
+                    result = context.getString(R.string.ai_testing)
                     result = try {
                         OpenAiCompatibleProvider(settings).streamResponse("Reply OK.", "", "OK?").collect { }
-                        "Key works."
+                        context.getString(R.string.ai_key_works)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (e: Exception) {
-                        e.message ?: "The request failed."
+                        e.message ?: context.getString(R.string.ai_request_failed)
                     }
                 }
             },

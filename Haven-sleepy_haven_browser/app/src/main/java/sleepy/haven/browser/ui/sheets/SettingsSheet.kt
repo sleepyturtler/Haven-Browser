@@ -85,10 +85,9 @@ internal object AccountOnlySettings {
 /**
  * Native Material 3 Settings Bottom Sheet.
  *
- * Rows are grouped (account, save kind, browser, layout, feedback, about) and
- * change in place, except the Browser group: its three rows (Search, Pages &
- * tabs, Privacy & blocking) each open a sub-screen, so the browser's many
- * options stay one tap away without crowding the main sheet.
+ * Rows are grouped (account, layout, appearance, browsing, library, privacy,
+ * websites, AI) and change in place or open their own sub-screen, so the
+ * browser's many options stay one tap away without crowding the main sheet.
  *
  * @param onDone dismisses the whole sheet.
  */
@@ -242,6 +241,11 @@ fun SettingsSheet(
                             onSetEssentialsColumns = onSetEssentialsColumns,
                         )
 
+                        SettingsAppearanceSection(
+                            preferences = preferences,
+                            onOpenTheme = { page = SettingsPage.THEME },
+                        )
+
                         SettingsBrowserSection(
                             onOpenHistory = { page = SettingsPage.HISTORY },
                             onOpenBookmarks = { page = SettingsPage.BOOKMARKS },
@@ -252,19 +256,12 @@ fun SettingsSheet(
                             onOpenPasswords = { page = SettingsPage.PASSWORDS },
                         )
 
-                        SettingsAiSection(onOpenAi = { page = SettingsPage.AI })
-
-                        SettingsAppearanceSection(
-                            preferences = preferences,
-                            onOpenTheme = { page = SettingsPage.THEME },
-                        )
-
                         SettingsWebsitesSection(
                             onOpenBoosts = { page = SettingsPage.BOOSTS },
                             onOpenExtensions = { page = SettingsPage.EXTENSIONS },
                         )
 
-                        SettingsAdvancedSection(onOpenAdvanced = { page = SettingsPage.ADVANCED })
+                        SettingsAiSection(onOpenAi = { page = SettingsPage.AI })
 
                         SettingsFooter()
                         Text(
@@ -449,15 +446,6 @@ fun SettingsSheet(
                         onBack = { page = page.parent },
                         onDone = onDone,
                     )
-                }
-                SettingsPage.ADVANCED -> {
-                    SettingsSubpage(
-                        title = stringResource(R.string.settings_advanced_title),
-                        onBack = { page = page.parent },
-                        onDone = onDone,
-                    ) {
-                        SettingsAdvancedBody()
-                    }
                 }
                 SettingsPage.EXTENSIONS -> {
                     SettingsSubpage(
@@ -747,7 +735,7 @@ private fun SettingsSaveKindCard(
 /** Which screen the sheet shows; [parent] is where Back leads. */
 private enum class SettingsPage {
     MAIN, SEARCH, PAGES, PRIVACY, ADD_ENGINE, SYNC, THEME, BOOKMARKS, DOWNLOADS, HISTORY, PASSWORDS,
-    SHORTCUTS, EDIT_SHORTCUT, BANGS, ARCHIVED, EXTENSIONS, BOOSTS, ADVANCED, AI,
+    SHORTCUTS, EDIT_SHORTCUT, BANGS, ARCHIVED, EXTENSIONS, BOOSTS, AI,
     AI_SUMMARIZE, AI_ASK, AI_VOICE, AI_IMPORT, AI_DOWNLOAD, AI_NANO, AI_SERVER;
 
     /** How many pages deep this one is: 0 for the first, 1 for its sub pages. */

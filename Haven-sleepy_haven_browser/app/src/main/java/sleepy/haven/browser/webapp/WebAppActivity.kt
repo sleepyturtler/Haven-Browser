@@ -29,8 +29,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
@@ -45,14 +43,12 @@ import sleepy.haven.browser.R
 import sleepy.haven.browser.engine.GeckoPage
 import sleepy.haven.browser.engine.GeckoPageView
 import sleepy.haven.browser.engine.GeckoPrompts
-import sleepy.haven.browser.engine.HavenEngine
 import sleepy.haven.browser.engine.ext.HavenCore
 import sleepy.haven.browser.favicon.FaviconLoader
 
 /** One site as its own app: the page and nothing else. Back goes back, then leaves. */
 class WebAppActivity : ComponentActivity() {
     private var page: GeckoPage? = null
-    private var webView: WebView? = null
     private var fullscreen by mutableStateOf(false)
 
     private var permissionAnswer: ((Boolean) -> Unit)? = null
@@ -78,7 +74,7 @@ class WebAppActivity : ComponentActivity() {
             finish()
             return
         }
-        if (HavenEngine.useGecko) {
+        run {
             val gecko = GeckoPage()
             page = gecko
             gecko.listener = object : GeckoPage.Listener() {
@@ -112,23 +108,12 @@ class WebAppActivity : ComponentActivity() {
             setContent {
                 GeckoPageView(gecko, Modifier.fillMaxSize().then(if (fullscreen) Modifier else Modifier.safeDrawingPadding()))
             }
-        } else {
-            val view = WebView(this).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                webViewClient = WebViewClient()
-                loadUrl(url)
-            }
-            webView = view
-            setContent { AndroidView({ view }, Modifier.fillMaxSize().safeDrawingPadding()) }
         }
         onBackPressedDispatcher.addCallback(this) {
             val gecko = page
-            val view = webView
             when {
                 fullscreen -> gecko?.session?.exitFullScreen()
                 gecko?.canGoBack == true -> gecko.goBack()
-                view?.canGoBack() == true -> view.goBack()
                 else -> finish()
             }
         }
@@ -139,7 +124,6 @@ class WebAppActivity : ComponentActivity() {
             HavenCore.detach(it)
             it.session.close()
         }
-        webView?.destroy()
         HavenMedia.pageFullscreen = false
         super.onDestroy()
     }

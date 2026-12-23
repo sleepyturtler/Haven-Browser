@@ -15,7 +15,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 
-/** What the quick browser can block. Each has its own switch. */
+/** What the browser can block. Each has its own switch. */
 enum class BlockCategory(internal val storageKey: String) {
     ADS("ads"),
     TRACKERS("trackers"),
@@ -151,9 +151,8 @@ internal object FilterListUpdates {
 }
 
 /**
- * The app's content blocker: the switches, and the two lists once they are
- * loaded. Lists load in the background at app start; until then nothing is
- * blocked, which only matters for a page opened in the first moment.
+ * The app's content-blocking settings. Gecko blocks the requests with its own
+ * lists; these switches drive Gecko's blocking and the per-site controls.
  */
 object ContentBlocking {
     // Parsing the two lists is heavy: on its own low-priority thread it leaves
@@ -190,19 +189,7 @@ object ContentBlocking {
         val store = ContentBlockingStore(app).also { store = it }
         _settings.value = store.load()
         _asked.value = store.asked
-        // Gecko blocks with its own lists, so Haven's are only parsed (a large
-        // read on every start) and kept fresh for pages that run on WebView.
-        if (!sleepy.haven.browser.engine.HavenEngine.useGecko) scope.launch {
-            loadLists(app)
-            // Nothing to keep current while both list switches are off.
-            val listsInUse = _settings.value.ads || _settings.value.trackers
-            if (listsInUse && FilterListUpdates.isDue(store.listsUpdatedAt, System.currentTimeMillis())) {
-                if (downloadLists(app)) {
-                    store.listsUpdatedAt = System.currentTimeMillis()
-                    loadLists(app)
-                }
-            }
-        }
+        // Gecko blocks with its own lists, so Haven's own lists are not loaded.
     }
 
     fun update(settings: ContentBlockingSettings) {

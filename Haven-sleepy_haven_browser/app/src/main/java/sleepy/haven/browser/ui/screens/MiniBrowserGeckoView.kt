@@ -33,7 +33,7 @@ import sleepy.haven.browser.ui.components.openURLExternally
 import sleepy.haven.browser.ui.theme.LocalZenColors
 
 /**
- * A page on GeckoView, answering the same callbacks as [MiniBrowserWebView].
+ * A page on GeckoView.
  */
 @Composable
 internal fun MiniBrowserGeckoView(

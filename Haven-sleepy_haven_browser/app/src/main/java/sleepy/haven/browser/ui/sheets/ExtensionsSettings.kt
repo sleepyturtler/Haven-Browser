@@ -2,7 +2,6 @@ package sleepy.haven.browser.ui.sheets
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import sleepy.haven.browser.engine.HavenEngine
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -54,22 +53,11 @@ import sleepy.haven.browser.ui.theme.ZenSwitchListItem
 
 /**
  * The Extensions page: what is installed, a way to add one from a link, and
- * the add-ons Mozilla lists for Android. Extensions run on GeckoView, so with
- * a build that still uses WebView the page says so instead.
+ * the add-ons Mozilla lists for Android.
  */
 @Composable
 internal fun SettingsExtensionsBody() {
     val zen = LocalZenColors.current
-    if (!HavenEngine.useGecko) {
-        Text(
-            text = stringResource(R.string.settings_extensions_needs_gecko),
-            style = MaterialTheme.typography.bodyMedium,
-            color = zen.ink.copy(alpha = 0.6f),
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
-        )
-        return
-    }
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val installed by HavenExtensions.installed.collectAsState()

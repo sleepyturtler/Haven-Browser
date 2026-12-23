@@ -75,6 +75,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -264,6 +265,7 @@ internal fun TabsIncognitoSwitch(
     ) {
         Row {
             SwitchSegment(
+                isSelected = !incognito,
                 onClick = { onChange(false) },
                 modifier = Modifier.onSizeChanged { normalWidth = it.width },
             ) {
@@ -274,6 +276,7 @@ internal fun TabsIncognitoSwitch(
                 )
             }
             SwitchSegment(
+                isSelected = incognito,
                 onClick = { onChange(true) },
                 modifier = Modifier
                     .semantics { contentDescription = incognitoLabel }
@@ -292,6 +295,7 @@ internal fun TabsIncognitoSwitch(
 
 @Composable
 private fun SwitchSegment(
+    isSelected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
@@ -299,6 +303,7 @@ private fun SwitchSegment(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(50))
+            .semantics { selected = isSelected }
             .clickable(role = Role.Tab, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,

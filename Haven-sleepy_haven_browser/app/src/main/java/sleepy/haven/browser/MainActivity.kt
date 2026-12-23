@@ -161,11 +161,18 @@ class MainActivity : ComponentActivity() {
     /** The phone's own lock screen is up: leaving to it is not leaving the app. */
     private var authenticating = false
 
+    /** The app PIN dialog: null when it is not up. */
+    private var pinPrompt by mutableStateOf<sleepy.haven.browser.ui.components.PrivatePinPrompt?>(null)
+
     private val credentialLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         authenticating = false
-        if (result.resultCode == RESULT_OK) sleepy.haven.browser.ui.browser.PrivateGuard.unlocked()
+        if (result.resultCode == RESULT_OK) {
+            sleepy.haven.browser.ui.browser.PrivateGuard.unlocked()
+        } else {
+            sleepy.haven.browser.ui.browser.PrivateGuard.unlockCancelled()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -186,6 +193,9 @@ class MainActivity : ComponentActivity() {
         }
         guardScope.launch {
             sleepy.haven.browser.ui.browser.PrivateGuard.locked.collect { locked -> if (locked) authenticate() }
+        }
+        guardScope.launch {
+            sleepy.haven.browser.ui.browser.PrivateGuard.unlockRequests.collect { authenticate() }
         }
         // A recreation keeps the pending link in the ViewModel instead of
         // opening the launch intent a second time. After the process ended the
@@ -228,17 +238,34 @@ class MainActivity : ComponentActivity() {
                         androidx.activity.compose.BackHandler(enabled = true) {}
                         sleepy.haven.browser.ui.components.PrivateLockScreen(onUnlock = { authenticate() })
                     }
+                    pinPrompt?.let { prompt ->
+                        sleepy.haven.browser.ui.components.PrivatePinDialog(
+                            prompt = prompt,
+                            onUnlocked = {
+                                pinPrompt = null
+                                sleepy.haven.browser.ui.browser.PrivateGuard.unlocked()
+                            },
+                            onSkip = {
+                                pinPrompt = null
+                                // Skip means no protection: the lock is turned off for private pages.
+                                sleepy.haven.browser.data.PrivacySettings.setLockPrivatePages(applicationContext, false)
+                                sleepy.haven.browser.ui.browser.PrivateGuard.unlocked()
+                            },
+                            onCancel = {
+                                pinPrompt = null
+                                sleepy.haven.browser.ui.browser.PrivateGuard.unlockCancelled()
+                            },
+                        )
+                    }
                 }
             }
         }
         // Gecko takes a good while to start. Begin as soon as the first frame
         // is out and the main thread is idle, alongside the bootstrap, instead of
         // when the first page asks for it and everything waits.
-        if (sleepy.haven.browser.engine.HavenEngine.useGecko) {
-            android.os.Looper.myQueue().addIdleHandler {
-                runCatching { sleepy.haven.browser.engine.HavenGecko.runtime(applicationContext) }
-                false
-            }
+        android.os.Looper.myQueue().addIdleHandler {
+            runCatching { sleepy.haven.browser.engine.HavenGecko.runtime(applicationContext) }
+            false
         }
     }
 
@@ -250,7 +277,9 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         if (!authenticating) {
             val keyguard = getSystemService(android.app.KeyguardManager::class.java)
-            sleepy.haven.browser.ui.browser.PrivateGuard.appLeft(keyguard?.isDeviceSecure == true)
+            sleepy.haven.browser.ui.browser.PrivateGuard.appLeft(
+                keyguard?.isDeviceSecure == true || sleepy.haven.browser.data.PrivatePin.isSet(this),
+            )
         }
         super.onStop()
     }
@@ -274,7 +303,17 @@ class MainActivity : ComponentActivity() {
 
     /** Asks for the phone's fingerprint, face or screen lock, then shows the private pages again. */
     private fun authenticate() {
-        if (authenticating) return
+        if (authenticating || pinPrompt != null) return
+        val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+        // No screen lock on the phone: use the app's own PIN, or offer to set one (or skip).
+        if (keyguard == null || !keyguard.isDeviceSecure) {
+            pinPrompt = if (sleepy.haven.browser.data.PrivatePin.isSet(this)) {
+                sleepy.haven.browser.ui.components.PrivatePinPrompt.ENTER
+            } else {
+                sleepy.haven.browser.ui.components.PrivatePinPrompt.SET
+            }
+            return
+        }
         authenticating = true
         if (Build.VERSION.SDK_INT >= 30) {
             val prompt = android.hardware.biometrics.BiometricPrompt.Builder(this)
@@ -296,13 +335,13 @@ class MainActivity : ComponentActivity() {
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                         // Cancelled or failed: the lock screen stays, with its button to try again.
                         authenticating = false
+                        sleepy.haven.browser.ui.browser.PrivateGuard.unlockCancelled()
                     }
                 },
             )
         } else {
-            val keyguard = getSystemService(android.app.KeyguardManager::class.java)
             @Suppress("DEPRECATION")
-            val intent = keyguard?.createConfirmDeviceCredentialIntent(getString(R.string.private_lock_prompt_title), null)
+            val intent = keyguard.createConfirmDeviceCredentialIntent(getString(R.string.private_lock_prompt_title), null)
             if (intent == null) {
                 authenticating = false
                 sleepy.haven.browser.ui.browser.PrivateGuard.unlocked()

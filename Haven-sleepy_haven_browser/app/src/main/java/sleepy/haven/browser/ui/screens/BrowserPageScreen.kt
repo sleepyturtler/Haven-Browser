@@ -1,10 +1,9 @@
 package sleepy.haven.browser.ui.screens
 
 import sleepy.haven.browser.R
-import sleepy.haven.browser.engine.HavenEngine
 import sleepy.haven.browser.engine.ext.HavenCore
 import sleepy.haven.browser.BuildConfig
-import sleepy.haven.browser.ui.browser.PrivateBrowsing
+import sleepy.haven.browser.ui.browser.PrivateGuard
 import sleepy.haven.browser.ui.theme.PaperDark
 import sleepy.haven.browser.ui.theme.ZenLayout
 import android.annotation.SuppressLint
@@ -12,7 +11,6 @@ import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.view.inputmethod.InputMethodManager
-import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -92,11 +90,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import sleepy.haven.browser.sync.ZenSpaces
 import sleepy.haven.browser.ui.BrowserRepository
-import sleepy.haven.browser.ui.browser.BrowserDownload
 import sleepy.haven.browser.ui.browser.BrowserDownloadCentre
 import sleepy.haven.browser.ui.browser.BrowserPages
 import sleepy.haven.browser.ui.browser.MiniBrowserViewModel
-import sleepy.haven.browser.ui.browser.PageTranslation
 import sleepy.haven.browser.ui.browser.PageSession
 import sleepy.haven.browser.ui.browser.BlockingCard
 import sleepy.haven.browser.ui.browser.downloadReferrer
@@ -116,7 +112,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** The floating page's outline: rounded, and short of the strip under the page. */
-internal class PageCardClip(
+internal data class PageCardClip(
     private val radius: Float,
     private val topRadius: Float,
     private val topCut: Float,
@@ -179,7 +175,6 @@ internal fun BrowserPageScreen(
     newTabPageVisibility.targetState = showNewTabPage
 
     val viewModel = session.viewModel
-    val webView = session.webView
     val blocker = session.blocker
     val scope = rememberCoroutineScope()
     val pageSwipe = remember { Animatable(0f) }
@@ -196,7 +191,6 @@ internal fun BrowserPageScreen(
     // state for its first frames, and the bar would show that page's colors.
     val state by key(session.id) { viewModel.state.collectAsState() }
     sleepy.haven.browser.ai.AiSheet(viewModel, state.currentUrl, session.isPrivate)
-    val forceDarkContent = LocalZenColors.current.isDark
     BackHandler(enabled = state.menuExpanded) { viewModel.collapseMenu() }
     // The browser's downloads, not this page's: a popup that started a file
     // may be gone while the capsule still reports it here.
@@ -239,7 +233,6 @@ internal fun BrowserPageScreen(
     }
 
     val blockingSettings by ContentBlocking.settings.collectAsState()
-    val consentBundle = remember { ContentBlocking.consentScript(context) }
     val focusRequester = remember { FocusRequester() }
     val findFocusRequester = remember { FocusRequester() }
     val loginChoices = session.loginChoices
@@ -350,7 +343,7 @@ internal fun BrowserPageScreen(
             session.engineLoad(target)
         } else if (!openURLExternally(context, Uri.parse(target))) {
             // An address that names another app's scheme never reaches the
-            // WebView.
+            // browser.
             viewModel.onLinkUnavailable()
         }
     }
@@ -363,25 +356,11 @@ internal fun BrowserPageScreen(
     }
 
     /**
-     * Reload the page, remembering where the reader was: the reloaded document
-     * may otherwise land somewhere else. The bar's button and a page pull share
-     * this path, and a fresh load takes the error panel away with it.
+     * Reload the page. The bar's button and a page pull share this path, and a
+     * fresh load takes the error panel away with it.
      */
     fun reloadPage() {
-        val view = webView
-        val currentUrl = state.currentUrl.ifEmpty { session.startUrl }
-        if (view != null) {
-            session.reloadScroll = view.scrollY
-            if (!view.url.isNullOrEmpty() && view.url != "about:blank") {
-                view.reload()
-            } else if (currentUrl.isNotEmpty()) {
-                view.loadUrl(formatBrowserInput(currentUrl))
-            } else {
-                session.engineReload()
-            }
-        } else {
-            session.engineReload()
-        }
+        session.engineReload()
     }
 
     // A private page is dark, whatever the system says.
@@ -613,9 +592,6 @@ internal fun BrowserPageScreen(
                     offset = { pageSwipe.value },
                     gap = pageGapPx,
                     offersNewPage = offersNewPage,
-                    blockingSettings = blockingSettings,
-                    consentBundle = consentBundle,
-                    forceDarkContent = forceDarkContent,
                     onActiveScroll = onPageScroll,
                     onActivePageStarted = {
                         barHidden = false
@@ -809,10 +785,17 @@ internal fun BrowserPageScreen(
                             openAddressTarget(viewModel.submitAddress(input))
                             finishAddressEdit()
                         },
-                        isPrivate = session.isPrivate.takeIf {
-                            PrivateBrowsing.isSupported && session.isBlank(state)
+                        isPrivate = session.isPrivate.takeIf { session.isBlank(state) },
+                        onTogglePrivate = {
+                            if (session.isPrivate) {
+                                pages.setPrivate(session, false)
+                            } else {
+                                // Turning a page private asks for the phone's lock first.
+                                scope.launch {
+                                    if (PrivateGuard.requestUnlock()) pages.setPrivate(session, true)
+                                }
+                            }
                         },
-                        onTogglePrivate = { pages.setPrivate(session, !session.isPrivate) },
                         permissions = session.permissions,
                         onPickSuggestion = { suggestion ->
                             openAddressTarget(viewModel.selectSuggestion(suggestion))
@@ -848,26 +831,11 @@ internal fun BrowserPageScreen(
                                     HavenCore.translate(gecko, translationLanguage) { translated -> translationActive = translated }
                                 }
                             }
-                            webView?.evaluateJavascript(
-                                PageTranslation.toggleScript(translationLanguage),
-                            ) { result ->
-                                translationActive = !result.orEmpty().contains("restored")
-                            }
                         },
                         translationActive = translationActive,
                         translationLanguage = translationLanguage,
                         onRestoreTranslation = {
-                            val page = webView
                             session.gecko?.let { HavenCore.restoreTranslation(it) }
-                            if (page != null) {
-                                val restoredUrl = page.url
-                                session.reloadScroll = page.scrollY
-                                page.evaluateJavascript(PageTranslation.restoreScript()) {
-                                    page.postDelayed({
-                                        if (page.url == restoredUrl) page.reload()
-                                    }, 150L)
-                                }
-                            }
                             translationActive = false
                         },
                         onTranslationLanguageChange = { language ->
@@ -877,12 +845,6 @@ internal fun BrowserPageScreen(
                                 // A new target starts from the page's own language.
                                 HavenCore.restoreTranslation(gecko)
                                 HavenCore.translate(gecko, language) { translated -> translationActive = translated }
-                            }
-                            if (translationActive) {
-                                webView?.evaluateJavascript(
-                                    PageTranslation.setLanguageScript(language),
-                                    null,
-                                )
                             }
                         },
                         loginVisible = loginVisible,
@@ -897,10 +859,9 @@ internal fun BrowserPageScreen(
                                 progress = state.findProgress,
                                 focusRequester = findFocusRequester,
                                 onQueryChange = viewModel::setFindQuery,
-                                onNext = { webView?.findNext(true) ?: session.gecko?.findNext(true) },
-                                onPrevious = { webView?.findNext(false) ?: session.gecko?.findNext(false) },
+                                onNext = { session.gecko?.findNext(true) },
+                                onPrevious = { session.gecko?.findNext(false) },
                                 onClose = {
-                                    webView?.clearMatches()
                                     session.gecko?.clearFind()
                                     focusManager.clearFocus()
                                     keyboardController?.hide()
@@ -941,8 +902,8 @@ internal fun BrowserPageScreen(
                         },
                         blockingSettings = blockingSettings,
                         blockingHost = pageHost(effectiveUrl),
-                        // Boosts run through the built-in extension, so only Gecko pages have them.
-                        boostHooks = if (HavenEngine.useGecko) {
+                        // Boosts run through the built-in extension.
+                        boostHooks = run {
                             val gecko = session.gecko
                             val boostHost = pageHost(effectiveUrl)
                             if (gecko != null && boostHost != null) {
@@ -964,8 +925,6 @@ internal fun BrowserPageScreen(
                             } else {
                                 null
                             }
-                        } else {
-                            null
                         },
                         onSiteBlockingChange = { category, on ->
                             pageHost(effectiveUrl)?.let { host ->
@@ -984,14 +943,10 @@ internal fun BrowserPageScreen(
                 PageKeyboardDone(
                     bottomInset = imeHeight + 12.dp,
                     onClick = {
-                        webView?.evaluateJavascript(
-                            "document.activeElement && document.activeElement.blur()",
-                            null,
-                        )
                         val keyboard = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                         session.gecko?.geckoView?.clearFocus()
                         keyboard?.hideSoftInputFromWindow(
-                            (webView ?: session.gecko?.geckoView)?.windowToken,
+                            session.gecko?.geckoView?.windowToken,
                             0,
                         )
                     },
@@ -1055,23 +1010,8 @@ internal fun BrowserPageScreen(
             onSaveImage = {
                 hitMenu = null
                 val image = menu.image
-                val view = webView
-                if (image != null && view == null && session.gecko != null) {
+                if (image != null && session.gecko != null) {
                     requests.forSession(session).saveGeckoImage(image, downloadReferrer(effectiveUrl, image))
-                } else if (image != null && view != null) {
-                    // Chosen by the reader, so it goes straight to Downloads with
-                    // the same notices a page's own download gets.
-                    requests.forSession(session).download(
-                        view,
-                        BrowserDownload(
-                            url = image,
-                            userAgent = view.settings.userAgentString,
-                            contentDisposition = null,
-                            mimeType = null,
-                            referer = downloadReferrer(effectiveUrl, image),
-                            cookies = if (session.isPrivate) PrivateBrowsing.cookies(view) else null,
-                        ),
-                    )
                 }
             },
             onOpenImageInNewPage = {
@@ -1101,11 +1041,9 @@ internal fun BrowserPageScreen(
     LaunchedEffect(state.findVisible, state.findQuery) {
         if (!state.findVisible) return@LaunchedEffect
         if (state.findQuery.isEmpty()) {
-            webView?.clearMatches()
             session.gecko?.clearFind()
             viewModel.setFindProgress(null)
         } else {
-            webView?.findAllAsync(state.findQuery)
             session.gecko?.find(state.findQuery)
         }
     }

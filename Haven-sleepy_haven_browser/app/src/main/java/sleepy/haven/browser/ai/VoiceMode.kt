@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import android.os.SystemClock
 import android.speech.tts.UtteranceProgressListener
@@ -37,6 +38,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
+import sleepy.haven.browser.R
 import sleepy.haven.browser.voice.NaturalSpeaker
 import sleepy.haven.browser.voice.NaturalVoice
 import sleepy.haven.browser.voice.Speech
@@ -165,7 +167,7 @@ fun VoiceMode(provider: PageAiProvider, providerName: String, pageText: suspend 
         val spoken = Channel<String>(Channel.UNLIMITED)
         try {
             val first = SpeechLanguages.selected(context).first()
-            check(ready.await() || NaturalVoice.usable(context, first)) { "No text-to-speech engine on this phone." }
+            check(ready.await() || NaturalVoice.usable(context, first)) { context.getString(R.string.ai_voice_no_tts) }
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     if (phase.get() != Phase.LISTENING) status = "Speaking"
@@ -175,11 +177,11 @@ fun VoiceMode(provider: PageAiProvider, providerName: String, pageText: suspend 
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    notice = "The phone could not speak. Check Text-to-speech in the phone's settings."
+                    notice = context.getString(R.string.ai_voice_tts_settings)
                     utteranceId?.let { spoken.trySend(it) }
                 }
                 override fun onError(utteranceId: String?, errorCode: Int) {
-                    notice = "Speech failed (error $errorCode). Check Text-to-speech in the phone's settings."
+                    notice = context.getString(R.string.ai_voice_speech_failed, errorCode)
                     utteranceId?.let { spoken.trySend(it) }
                 }
                 override fun onStop(utteranceId: String?, interrupted: Boolean) {
@@ -206,12 +208,11 @@ fun VoiceMode(provider: PageAiProvider, providerName: String, pageText: suspend 
                 }
             val haveVoice = NaturalVoice.usable(context, first) || voiceFor(first)
             if (!haveVoice) {
-                notice = "No ${SpeechLanguages.name(first)} voice is installed, so the default voice speaks. " +
-                    "Add one in the phone's Text-to-speech settings."
+                notice = context.getString(R.string.ai_voice_no_voice, SpeechLanguages.name(first))
             }
             val greeting = if (haveVoice) READY[first] ?: "Ready" else "Ready"
             if (!speak(first, greeting, "ready", flush = true)) {
-                notice = "Text-to-speech could not start. Check its engine in the phone's settings."
+                notice = context.getString(R.string.ai_voice_tts_start_failed)
             } else {
                 // A downloaded voice loads its model before the first word.
                 val heardIt = withTimeoutOrNull(12_000) {
@@ -221,7 +222,7 @@ fun VoiceMode(provider: PageAiProvider, providerName: String, pageText: suspend 
                     } while (id != "ready")
                     true
                 }
-                if (heardIt == null) notice = "The phone did not speak. Check that Text-to-speech works in its settings."
+                if (heardIt == null) notice = context.getString(R.string.ai_voice_tts_silent)
             }
             status = "Reading page"
             val page = pageText()
@@ -251,7 +252,7 @@ fun VoiceMode(provider: PageAiProvider, providerName: String, pageText: suspend 
                 suspend fun answer(number: Int, question: String, language: String): String {
                     val code = language.ifEmpty { SpeechLanguages.selected(context).first() }
                     if (!NaturalVoice.usable(context, code) && !voiceFor(code)) {
-                        notice = "No ${SpeechLanguages.name(code)} voice is installed, so the default voice speaks."
+                        notice = context.getString(R.string.ai_voice_no_voice_short, SpeechLanguages.name(code))
                     }
                     phase.set(Phase.THINKING)
                     status = "Thinking"
@@ -268,7 +269,7 @@ fun VoiceMode(provider: PageAiProvider, providerName: String, pageText: suspend 
                         if (!speak(code, clean, id, flush = false)) {
                             // Nothing was queued, so nothing will report back.
                             queued--
-                            notice = "The phone could not speak. Check Text-to-speech in the phone's settings."
+                            notice = context.getString(R.string.ai_voice_tts_settings)
                         } else {
                             phase.set(Phase.SPEAKING)
                         }
@@ -344,11 +345,11 @@ fun VoiceMode(provider: PageAiProvider, providerName: String, pageText: suspend 
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val zen = sleepy.haven.browser.ui.theme.LocalZenColors.current
-        Text(status, color = zen.ink, style = MaterialTheme.typography.titleMedium)
-        Text("Using $providerName", color = zen.ink45, style = MaterialTheme.typography.labelMedium)
+        Text(statusLabel(status), color = zen.ink, style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.ai_voice_using, providerName), color = zen.ink45, style = MaterialTheme.typography.labelMedium)
         Waveform(if (status == "Listening") level else 0f)
         Text(
-            if (onEar) "Earpiece" else "Speaker",
+            if (onEar) stringResource(R.string.ai_voice_earpiece) else stringResource(R.string.ai_voice_speaker),
             Modifier.clip(CircleShape).background(zen.lift)
                 .clickable {
                     autoRoute = false
@@ -360,8 +361,20 @@ fun VoiceMode(provider: PageAiProvider, providerName: String, pageText: suspend 
         )
         Text(heard, color = zen.ink60)
         if (notice.isNotEmpty()) Text(notice, color = zen.coral)
-        TextButton(onClick = onEnd) { Text("End", color = sleepy.haven.browser.ui.theme.LocalZenColors.current.coral) }
+        TextButton(onClick = onEnd) { Text(stringResource(R.string.ai_voice_end), color = sleepy.haven.browser.ui.theme.LocalZenColors.current.coral) }
     }
+}
+
+/** The status in words. The internal English key stays the same, so checks against it keep working. */
+@Composable
+private fun statusLabel(status: String): String = when (status) {
+    "Starting voice" -> stringResource(R.string.ai_voice_status_starting)
+    "Speaking" -> stringResource(R.string.ai_voice_status_speaking)
+    "Reading page" -> stringResource(R.string.ai_voice_status_reading)
+    "Listening" -> stringResource(R.string.ai_voice_status_listening)
+    "Thinking" -> stringResource(R.string.ai_voice_status_thinking)
+    "Answering" -> stringResource(R.string.ai_voice_status_answering)
+    else -> status
 }
 
 /** The last few mic levels as bars, newest on the right. */

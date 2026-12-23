@@ -22,7 +22,6 @@ import sleepy.haven.browser.data.BrowserHistory
 import sleepy.haven.browser.data.ContentBlocking
 import sleepy.haven.browser.data.PinnedPages
 import sleepy.haven.browser.data.SitePermissions
-import sleepy.haven.browser.engine.HavenEngine
 import sleepy.haven.browser.favicon.FaviconLoader
 
 class HavenApp : Application() {
@@ -32,7 +31,6 @@ class HavenApp : Application() {
         // install, so only returning readers get release notes.
         AndroidWhatsNewRepository(this).recordFirstLaunch(BuildConfig.VERSION_NAME)
         AppContextHolder.initialize(this)
-        HavenEngine.start(this)
         FaviconLoader.initialize(this)
         ContentBlocking.start(this)
         sleepy.haven.browser.data.PrivacySettings.start(this)

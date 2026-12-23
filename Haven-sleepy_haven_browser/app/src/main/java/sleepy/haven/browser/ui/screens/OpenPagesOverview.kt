@@ -148,10 +148,29 @@ internal fun OpenPagesOverview(
     }
     // Gone from the deck in the very frame the others have closed the gap.
     val closed = remember { mutableStateListOf<String>() }
-    val focus = remember {
-        Animatable(
+    // Plain state, not an Animatable: the drag sets it right inside the touch
+    // event, so the deck never lags a frame behind the finger or jumps when
+    // the drag turns from a sideways scroll into lifting a card.
+    var focusValue by remember {
+        mutableFloatStateOf(
             (order.indexOf(activeId).takeIf { it >= 0 } ?: (order.size - 1).coerceAtLeast(0)).toFloat(),
         )
+    }
+    var focusJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun snapFocus(target: Float) {
+        focusJob?.cancel()
+        focusJob = null
+        focusValue = target
+    }
+    fun animateFocus(
+        target: Float,
+        spec: androidx.compose.animation.core.AnimationSpec<Float>,
+        initialVelocity: Float = 0f,
+    ) {
+        focusJob?.cancel()
+        focusJob = scope.launch {
+            animate(focusValue, target, initialVelocity, spec) { value, _ -> focusValue = value }
+        }
     }
     var liftedId by remember { mutableStateOf<String?>(null) }
     val liftX = remember { Animatable(0f) }
@@ -179,7 +198,7 @@ internal fun OpenPagesOverview(
 
     LaunchedEffect(cards.size) {
         val last = (cards.size - 1).coerceAtLeast(0).toFloat()
-        if (focus.value > last) focus.snapTo(last)
+        if (focusValue > last) snapFocus(last)
     }
 
     BoxWithConstraints(
@@ -230,7 +249,7 @@ internal fun OpenPagesOverview(
         }
 
         fun focusAfterClosing(index: Int, count: Int): Float {
-            var target = kotlin.math.round(focus.value)
+            var target = kotlin.math.round(focusValue)
             if (index < target) target -= 1f
             return target.coerceIn(0f, max(0, count - 2).toFloat())
         }
@@ -255,7 +274,7 @@ internal fun OpenPagesOverview(
                 liftX.snapTo(0f)
                 lift.snapTo(0f)
                 gap.snapTo(0f)
-                focus.snapTo(target)
+                snapFocus(target)
                 pages.close(page.id)
             }
         }
@@ -301,7 +320,7 @@ internal fun OpenPagesOverview(
                 lift.snapTo(0f)
                 scope.launch { sendProgress.snapTo(0f) }
                 gap.snapTo(0f)
-                focus.snapTo(targetFocus)
+                snapFocus(targetFocus)
                 pages.close(page.id)
             }
         }
@@ -391,7 +410,7 @@ internal fun OpenPagesOverview(
                                 if (reveal() < 0.85f) return@awaitEachGesture
                                 val list = current
                                 val touchedIndex = list.indices.reversed().firstOrNull { index ->
-                                    deck.frame(index.toFloat(), focus.value).contains(down.position)
+                                    deck.frame(index.toFloat(), focusValue).contains(down.position)
                                 }
                                 val scrollZoneHalfHeight = with(density) { 72.dp.toPx() }
                                 val scrollZoneTop = size.height / 2f - scrollZoneHalfHeight
@@ -438,7 +457,7 @@ internal fun OpenPagesOverview(
                                 }
                                 if (outcome == DeckTouch.TAP) {
                                     touchedIndex?.let { index ->
-                                        scope.launch { focus.animateTo(index.toFloat(), DeckOpenSpring) }
+                                        animateFocus(index.toFloat(), DeckOpenSpring)
                                         onOpen(list[index])
                                     }
                                     return@awaitEachGesture
@@ -463,13 +482,18 @@ internal fun OpenPagesOverview(
                                 }
                                 var dragOrigin = down.position
                                 val sidewaysStartY = travelled.y
-                                val startFocus = focus.value
+                                val startFocus = focusValue
                                 var requestedSend = false
                                 if (axis == DeckDrag.CARD) {
                                     liftedId = list[touchedIndex!!].id
                                     cardDragX = 0f
                                     cardDragY = 0f
                                     cardDragActive = true
+                                    // The deck slides the lifted card to the middle as it lifts.
+                                    animateFocus(
+                                        touchedIndex.toFloat(),
+                                        spring(stiffness = 300f, visibilityThreshold = 0.002f),
+                                    )
                                 }
                                 while (true) {
                                     val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
@@ -486,7 +510,7 @@ internal fun OpenPagesOverview(
                                                 raw > last -> last + (raw - last) * 0.3f
                                                 else -> raw
                                             }
-                                            scope.launch { focus.snapTo(banded) }
+                                            snapFocus(banded)
                                             val leftScrollZone = startedInScrollZone &&
                                                 change.position.y !in scrollZoneTop..scrollZoneBottom
                                             val verticalDragUnlocked = if (startedInScrollZone) {
@@ -496,13 +520,20 @@ internal fun OpenPagesOverview(
                                             }
                                             if (touchedIndex != null && verticalDragUnlocked) {
                                                 axis = DeckDrag.CARD
-                                                dragOrigin = Offset(change.position.x, down.position.y)
-                                                travelled = Offset(0f, moved.y)
+                                                // Start the vertical drag where the finger is:
+                                                // the card picks up with no jump from the scroll.
+                                                dragOrigin = change.position
+                                                travelled = Offset.Zero
                                                 liftedId = list[touchedIndex].id
                                                 cardDragX = 0f
-                                                cardDragY = moved.y
+                                                cardDragY = 0f
                                                 cardDragActive = true
                                                 cardApproachProgress = 0f
+                                                // The deck slides the lifted card to the middle as it lifts.
+                                                animateFocus(
+                                                    touchedIndex.toFloat(),
+                                                    spring(stiffness = 300f, visibilityThreshold = 0.002f),
+                                                )
                                                 velocity = VelocityTracker().also {
                                                     it.addPosition(change.uptimeMillis, change.position)
                                                 }
@@ -578,16 +609,14 @@ internal fun OpenPagesOverview(
                                     DeckDrag.SIDEWAYS -> {
                                         val last = (list.size - 1).coerceAtLeast(0).toFloat()
                                         val cardsPerSecond = -speed.x / heldSpan
-                                        val settled = kotlin.math.round(focus.value)
-                                        val coasted = kotlin.math.round(focus.value + cardsPerSecond * 0.18f)
+                                        val settled = kotlin.math.round(focusValue)
+                                        val coasted = kotlin.math.round(focusValue + cardsPerSecond * 0.18f)
                                         val target = coasted.coerceIn(settled - 4f, settled + 4f).coerceIn(0f, last)
-                                        scope.launch {
-                                            focus.animateTo(
-                                                target,
-                                                spring(stiffness = 220f, visibilityThreshold = 0.002f),
-                                                initialVelocity = cardsPerSecond,
-                                            )
-                                        }
+                                        animateFocus(
+                                            target,
+                                            spring(stiffness = 220f, visibilityThreshold = 0.002f),
+                                            initialVelocity = cardsPerSecond,
+                                        )
                                     }
                                     DeckDrag.CARD -> {
                                         val page = list[touchedIndex!!]
@@ -658,9 +687,9 @@ internal fun OpenPagesOverview(
                     val isExpanding = page.id == expandingCardId
                     fun place(): Float = if (closing && index > lifted!!) index - gap.value else index.toFloat()
                     fun deckFocus(): Float {
-                        if (!closing) return focus.value
+                        if (!closing) return focusValue
                         val closedFocus = focusAfterClosing(lifted!!, cards.size)
-                        return focus.value + (closedFocus - focus.value) * gap.value
+                        return focusValue + (closedFocus - focusValue) * gap.value
                     }
                     OpenPageCard(
                         page = page,
@@ -678,7 +707,7 @@ internal fun OpenPagesOverview(
                         onMenuOpen = { menuCardId = page.id },
                         onMenuDismiss = { menuCardId = null },
                         onOpen = {
-                            scope.launch { focus.animateTo(index.toFloat(), DeckOpenSpring) }
+                            animateFocus(index.toFloat(), DeckOpenSpring)
                             onOpen(page)
                         },
                         spaces = spaces,

@@ -76,7 +76,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** What a page's WebView needs from the screen around it. */
+/** What a Gecko page needs from the screen around it. */
 internal interface PageRequests {
     /** A file Gecko is streaming: asks where to keep it, then copies it there. */
     fun geckoDownload(response: org.mozilla.geckoview.WebResponse)
@@ -86,20 +86,10 @@ internal interface PageRequests {
 
     fun askPermission(kinds: List<SitePermission>, host: String, done: (Boolean) -> Unit)
     fun httpLogin(prompt: BrowserPrompt.HttpLogin)
-    /** Asks where it goes, then saves it: the reader picked the file themselves. */
-    fun download(view: WebView, download: BrowserDownload)
-    /** Asks the reader first, the way a page's own download does. */
-    fun askDownload(view: WebView, download: BrowserDownload)
-    fun installPageFileBridge(view: WebView)
-    /** The page left its document or its WebView: its unfinished files end. */
-    fun closePageFiles()
-    fun chooseFiles(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
     /** The system's file screen for a Gecko page's `<input type=file>`. [done] gets nothing if the reader backed out. False when it could not open. */
     fun chooseGeckoFiles(mimeTypes: List<String>, multiple: Boolean, done: (List<Uri>) -> Unit): Boolean
     /** The system's folder screen for a Gecko page's folder input. [done] gets null if the reader backed out. False when it could not open. */
     fun chooseGeckoFolder(done: (Uri?) -> Unit): Boolean
-    fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback)
-    fun hideFullscreen()
 }
 
 /** The Activity under a Compose context, for the system's own screens. */
@@ -160,8 +150,6 @@ internal class BrowserPageRequests(
 
     /** Kinds the system refuses for good, for the dialog that explains it. */
     var systemAccessOff by mutableStateOf<List<SitePermission>?>(null)
-    private var fullscreen by mutableStateOf<Fullscreen?>(null)
-    val isFullscreen: Boolean get() = fullscreen != null
 
     private var permissionAnswer: ((Map<String, Boolean>) -> Unit)? = null
     /** The kinds of site permission the open system dialog asks about. */
@@ -352,9 +340,9 @@ internal class BrowserPageRequests(
         return sessionRequests.getOrPut(session.id) { requestsFor(session) }
     }
 
-    /** A page's WebView went: the files it was still reading end with it. */
+    /** A page's live view went: its requests go with it. */
     fun pageLeft(id: String) {
-        sessionRequests[id]?.closePageFiles()
+        sessionRequests.remove(id)
     }
 
     private fun requestsFor(session: PageSession): PageRequests = object : PageRequests {
@@ -391,14 +379,6 @@ internal class BrowserPageRequests(
             org.mozilla.geckoview.GeckoWebExecutor(sleepy.haven.browser.engine.HavenGecko.runtime(context))
                 .fetch(request, flags)
                 .accept({ response -> if (response != null) geckoDownload(response) }, { })
-        }
-
-        private val pageFiles = PageFileBridge(context, downloads) { taskId, saved, reason ->
-            if (saved) {
-                BrowserDownloadCentre.pageFileSaved(taskId)
-            } else {
-                BrowserDownloadCentre.pageFileFailed(taskId, reason ?: DownloadFailure.SAVE)
-            }
         }
 
         override fun askPermission(kinds: List<SitePermission>, host: String, done: (Boolean) -> Unit) {
@@ -443,66 +423,6 @@ internal class BrowserPageRequests(
             session.prompts += prompt
         }
 
-        override fun installPageFileBridge(view: WebView) {
-            view.addJavascriptInterface(pageFiles, PAGE_FILE_BRIDGE)
-        }
-
-        override fun closePageFiles() = pageFiles.closeAll()
-
-        override fun download(view: WebView, download: BrowserDownload) {
-            if (!isWebDownload(download.url) && !isPageLocalDownload(download.url)) return
-            saveDownload(download) { uri, taskId ->
-                if (uri != null) save(view, download, uri, taskId) else cancelDownload(view, download)
-            }
-        }
-
-        override fun askDownload(view: WebView, download: BrowserDownload) {
-            // The same file twice while the first question is open asks once.
-            if (pageAlreadyAsks(session.prompts, download.url)) return
-            session.prompts += BrowserPrompt.Download(
-                url = download.url,
-                fileName = announcedDownloadName(download),
-                host = pageHost(view.url.orEmpty()).orEmpty(),
-                // The page is going: the file is dropped along with it.
-                onDismiss = {},
-            ) { confirmed ->
-                if (confirmed) download(view, download) else cancelDownload(view, download)
-            }
-        }
-
-        /** The reader chose where it goes: the file writes straight there. */
-        private fun save(view: WebView, download: BrowserDownload, uri: Uri, taskId: Long) {
-            when {
-                isWebDownload(download.url) ->
-                    BrowserDownloadCentre.startWebDownload(context, download, uri, taskId)
-                isPageLocalDownload(download.url) -> {
-                    sleepy.haven.browser.ui.browser.DownloadHistory.writingTo(context, taskId, uri)
-                    BrowserDownloadCentre.markDownloading(taskId)
-                    val token = pageFiles.expect(uri, taskId)
-                    BrowserDownloadCentre.setCancel(taskId) { pageFiles.cancel(token) }
-                    view.evaluateJavascript(pageFileScript(download.url, token), null)
-                }
-            }
-            // A link that opened a window only for its file leaves nothing to
-            // show; the capsule is the browser's, so it stays on the page
-            // the reader is looking at.
-            closeFileWindow(view, download)
-        }
-
-        /** The reader said no: nothing is written, and a window opened only for its file still goes. */
-        private fun cancelDownload(view: WebView, download: BrowserDownload) {
-            closeFileWindow(view, download)
-        }
-
-        /** A link that opened a window only for its file leaves nothing to show. */
-        private fun closeFileWindow(view: WebView, download: BrowserDownload) {
-            val current = view.url
-            val blank = current.isNullOrEmpty() || current == "about:blank"
-            if (blank && !view.canGoBack() && pages.canReturnToOpener(session.id) && isWebDownload(download.url)) {
-                pages.close(session.id)
-            }
-        }
-
         private fun cachePickedUri(context: Context, uri: Uri): Uri? {
             return runCatching {
                 val cursor = context.contentResolver.query(uri, null, null, null, null)
@@ -525,34 +445,8 @@ internal class BrowserPageRequests(
             }.getOrNull()
         }
 
-        private fun cachePickedUris(context: Context, uris: Array<Uri>?): Array<Uri>? {
-            uris ?: return null
-            return uris.mapNotNull { cachePickedUri(context, it) }.toTypedArray()
-        }
-
         private fun cachePickedUrisList(context: Context, uris: List<Uri>): List<Uri> {
             return uris.mapNotNull { cachePickedUri(context, it) }
-        }
-
-        override fun chooseFiles(
-            callback: ValueCallback<Array<Uri>>,
-            params: WebChromeClient.FileChooserParams,
-        ): Boolean {
-            if (fileAnswer != null) return false
-            val intent = runCatching { params.createIntent() }.getOrNull()?.apply {
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } ?: return false
-            val started = runCatching { files.launch(intent) }.isSuccess
-            if (!started) {
-                callback.onReceiveValue(null)
-                return false
-            }
-            fileAnswer = { result ->
-                val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-                val cached = cachePickedUris(context, uris)
-                callback.onReceiveValue(cached)
-            }
-            return true
         }
 
         override fun chooseGeckoFiles(mimeTypes: List<String>, multiple: Boolean, done: (List<Uri>) -> Unit): Boolean {
@@ -593,28 +487,6 @@ internal class BrowserPageRequests(
             return true
         }
 
-        override fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
-            val activity = context.activity()
-            if (activity == null || fullscreen != null) {
-                callback.onCustomViewHidden()
-                return
-            }
-            fullscreen = Fullscreen(activity, view, callback)
-        }
-
-        override fun hideFullscreen() = endFullscreen()
-    }
-
-    /** Back on a full-screen video ends the video's full screen, nothing else. */
-    fun exitFullscreen() {
-        val current = fullscreen ?: return
-        current.callback.onCustomViewHidden()
-        endFullscreen()
-    }
-
-    fun endFullscreen() {
-        fullscreen?.close()
-        fullscreen = null
     }
 
     private companion object {
@@ -623,39 +495,6 @@ internal class BrowserPageRequests(
          * that comes back, which may be a rebuilt one. Main thread only.
          */
         val saveQueue = ArrayDeque<PendingSave>()
-    }
-}
-
-/**
- * A video on the whole display. It sits on the window, above Compose, and turns
- * with the phone: the app itself stays upright.
- */
-private class Fullscreen(
-    private val activity: Activity,
-    view: View,
-    val callback: WebChromeClient.CustomViewCallback,
-) {
-    private val decor = activity.window.decorView as ViewGroup
-    private val bars = WindowCompat.getInsetsController(activity.window, decor)
-    private val frame = FrameLayout(activity).apply {
-        setBackgroundColor(android.graphics.Color.BLACK)
-        addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-    }
-
-    init {
-        decor.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        bars.hide(WindowInsetsCompat.Type.systemBars())
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-    }
-
-    fun close() {
-        decor.removeView(frame)
-        frame.removeAllViews()
-        bars.show(WindowInsetsCompat.Type.systemBars())
-        // Back to the screen's own rule rather than what was set before: the
-        // device may have been folded or unfolded while the video played.
-        activity.requestedOrientation = ScreenOrientation.requestedFor(activity)
     }
 }
 
@@ -674,14 +513,6 @@ internal fun rememberBrowserPageRequests(pages: BrowserPages): BrowserPageReques
     }
     val requests = remember(pages) {
         BrowserPageRequests(context, pages, permissions, files, saveTo).also { holder = it }
-    }
-    DisposableEffect(requests) {
-        // A page's WebView going takes its unfinished files with it.
-        pages.onPageLeft = { requests.pageLeft(it) }
-        onDispose {
-            pages.onPageLeft = null
-            requests.endFullscreen()
-        }
     }
     return requests
 }

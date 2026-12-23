@@ -21,6 +21,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import sleepy.haven.browser.R
 import androidx.core.content.ContextCompat
 import com.k2fsa.sherpa.onnx.*
 import androidx.compose.animation.core.*
@@ -343,16 +345,23 @@ fun SpeechReady(onCancel: () -> Unit, needsModel: Boolean = true, content: @Comp
         if (!it) onCancel()
     }
     LaunchedEffect(Unit) { if (!allowed) request.launch(Manifest.permission.RECORD_AUDIO) }
+    val sizeNote = stringResource(R.string.speech_download_size)
     if (allowed && (installed || !needsModel)) {
         content()
     } else if (allowed) {
         AlertDialog(
             // A stray tap outside must not abandon a long download; Cancel still does.
             onDismissRequest = { if (!busy) onCancel() },
-            title = { Text(if (busy) "Downloading speech model" else "Download offline speech?") },
+            title = {
+                Text(
+                    stringResource(
+                        if (busy) R.string.speech_downloading_title else R.string.speech_download_title,
+                    ),
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(status.ifEmpty { "About 160 MB, once. Your voice then stays on this phone." })
+                    Text(status.ifEmpty { sizeNote })
                     if (busy) LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth())
                 }
             },
@@ -369,14 +378,14 @@ fun SpeechReady(onCancel: () -> Unit, needsModel: Boolean = true, content: @Comp
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (e: Exception) {
-                            status = e.message ?: "Download failed."
+                            status = e.message ?: context.getString(R.string.speech_download_failed)
                         } finally {
                             busy = false
                         }
                     }
-                }) { Text("Download") }
+                }) { Text(stringResource(R.string.speech_download)) }
             },
-            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 }
@@ -429,7 +438,7 @@ private fun Dictation(system: Boolean, onNoPack: () -> Unit, onText: (String) ->
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
-            error = e.message ?: "Dictation failed."
+            error = e.message ?: context.getString(R.string.speech_dictation_failed)
         }
     }
     val height by animateFloatAsState(if (writing) 0f else level, tween(140), label = "level")
@@ -480,6 +489,6 @@ private fun Dictation(system: Boolean, onNoPack: () -> Unit, onText: (String) ->
                 stop.set(true)
                 control.stop()
             }
-        }) { Icon(Icons.Outlined.Stop, contentDescription = "Stop dictation", tint = zen.ink) }
+        }) { Icon(Icons.Outlined.Stop, contentDescription = stringResource(R.string.speech_stop_dictation), tint = zen.ink) }
     }
 }

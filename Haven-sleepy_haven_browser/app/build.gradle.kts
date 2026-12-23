@@ -33,16 +33,14 @@ android {
         applicationId = "sleepy.haven.browser"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.7.2"
+        versionCode = 16
+        versionName = "0.1.2"
         // Shown at the bottom of Settings. Change both with every build handed over.
-        buildConfigField("int", "BUILD_NUMBER", "36")
+        buildConfigField("int", "BUILD_NUMBER", "41")
         buildConfigField("String", "BUILD_DATE", "\"2026-12-23\"")
         vectorDrawables { useSupportLibrary = true }
         // GeckoView ships a large native library per ABI: build only the ones listed.
         ndk { abiFilters += geckoViewAbis }
-        // false: pages run on WebView, as before. true: pages run on GeckoView (work in progress).
-        buildConfigField("boolean", "USE_GECKO", providers.gradleProperty("useGecko").getOrElse("false"))
     }
 
     signingConfigs {
@@ -170,9 +168,6 @@ dependencies {
     geckoViewAbis.forEach { abi ->
         implementation("org.mozilla.geckoview:geckoview-$abi:$geckoViewVersion")
     }
-    // Adds the cookie banner script before a page's own scripts run.
-    // Leaves with the WebView path once the Gecko swap is finished.
-    implementation("androidx.webkit:webkit:1.18.0")
     // The page's pull-to-refresh indicator.
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     // Installs the baseline profile (src/main/baseline-prof.txt) for sideloaded
