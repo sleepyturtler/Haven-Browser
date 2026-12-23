@@ -1,0 +1,4 @@
+# Release and fast builds shrink code. The speech and local model libraries have native code
+# that looks up these classes and fields by name, and aborts the app if they were renamed.
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep class com.google.ai.edge.litertlm.** { *; }

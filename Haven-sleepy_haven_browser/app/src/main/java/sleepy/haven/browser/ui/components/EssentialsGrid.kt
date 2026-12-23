@@ -1,0 +1,182 @@
+package sleepy.haven.browser.ui.components
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import sleepy.haven.browser.R
+import sleepy.haven.browser.data.EssentialsColumns
+import sleepy.haven.browser.sync.ZenSpaces
+import sleepy.haven.browser.ui.theme.ZenSidebar
+import sleepy.haven.browser.ui.theme.liftBorder
+import sleepy.haven.browser.ui.theme.ZenMenu
+import sleepy.haven.browser.ui.theme.ZenMenuGroup
+import sleepy.haven.browser.ui.theme.ZenMenuItem
+import sleepy.haven.browser.ui.theme.rememberTilePress
+
+/**
+ * Native Material 3 Essentials Grid.
+ * Displays pinned essential tabs in a responsive grid of Material 3 cards with native ripples.
+ * Rows are built manually so a short final row stretches its tiles to fill
+ * the width instead of leaving a gap on the right.
+ */
+@Composable
+fun EssentialsGrid(
+    tabs: List<ZenSpaces.ZenTab>,
+    columns: EssentialsColumns = EssentialsColumns.AUTOMATIC,
+    modifier: Modifier = Modifier,
+    onOpenUrl: ((String, String?) -> Unit)? = null,
+    onRenameTab: (String, String) -> Unit = { _, _ -> },
+) {
+    val columnCount = columns.columnCountFor(tabs.size)
+    val rows = tabs.chunked(columnCount)
+    // Every tile has Zen's proportions as if the row were full, so a short last row keeps the same height.
+    val tileHeight = ZenSidebar.essentialHeight(columnCount)
+
+    Column(
+        modifier = modifier.padding(horizontal = ZenSidebar.RowInset),
+        verticalArrangement = Arrangement.spacedBy(ZenSidebar.EssentialGap),
+    ) {
+        for (row in rows) {
+            Row(horizontalArrangement = Arrangement.spacedBy(ZenSidebar.EssentialGap)) {
+                for (tab in row) {
+                    Box(Modifier.weight(1f)) {
+                        EssentialTile(
+                            tab = tab,
+                            height = tileHeight,
+                            onOpenUrl = onOpenUrl,
+                            onRename = { label -> onRenameTab(tab.id, label) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EssentialTile(
+    tab: ZenSpaces.ZenTab,
+    height: androidx.compose.ui.unit.Dp,
+    onOpenUrl: ((String, String?) -> Unit)? = null,
+    onRename: (String) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val label = tab.displayTitle
+    val renameText = stringResource(R.string.tabs_rename)
+    var menuOpen by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
+    val zen = sleepy.haven.browser.ui.theme.LocalZenColors.current
+    val shape = RoundedCornerShape(ZenSidebar.EssentialRadius)
+    val source = remember { MutableInteractionSource() }
+    val press = rememberTilePress(source, shape)
+
+    Card(
+        modifier = Modifier
+            .then(press.modifier)
+            .fillMaxWidth()
+            .height(height)
+            .combinedClickable(
+                interactionSource = source,
+                indication = null,
+                onClick = {
+                    if (onOpenUrl != null) {
+                        onOpenUrl(tab.url, tab.displayTitle)
+                    } else {
+                        openURLExternally(context, tab.url)
+                    }
+                },
+                onLongClick = { menuOpen = true },
+            )
+            .semantics {
+                contentDescription = label
+                customActions = listOf(CustomAccessibilityAction(renameText) { showRename = true; true })
+            },
+        shape = press.shape,
+        border = liftBorder(),
+        colors = CardDefaults.cardColors(
+            // Same lift color as the top-bar cards (iOS: Palette.lift) so all
+            // tile backgrounds match across the screen.
+            containerColor = zen.lift,
+        ),
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            ZenTabIcon(tab = tab, size = ZenSidebar.EssentialIcon)
+            ZenMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+            ) {
+                ZenMenuGroup(index = 0, count = 1) {
+                    ZenMenuItem(
+                        text = {
+                            Text(
+                                renameText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            showRename = true
+                        },
+                        index = 0,
+                        count = 1,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showRename) {
+        RenameTabDialog(
+            tab = tab,
+            onDismiss = { showRename = false },
+            onConfirm = { value ->
+                showRename = false
+                onRename(value)
+            },
+        )
+    }
+}
