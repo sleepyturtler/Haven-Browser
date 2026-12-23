@@ -32,8 +32,10 @@ Point `local.properties` at your Android SDK, or set `ANDROID_HOME` /
 `ANDROID_SDK_ROOT`.
 
 In Android Studio, open this folder (the one containing `settings.gradle.kts`),
-wait for Gradle sync, select the `debug` build variant, then run the `app`
+wait for Gradle sync, select the `debug` or `fast` build variant in the Build Variants tool window, then run the `app`
 configuration.
+
+### Debug build
 
 From this directory:
 
@@ -49,8 +51,25 @@ On Windows PowerShell:
 .\gradlew.bat :app:testDebugUnitTest
 ```
 
-The debug APK is written to
-`app/build/outputs/apk/debug/app-debug.apk`.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+
+### Fast build variant
+
+The `fast` build variant runs with full release optimizations (R8 shrinking and performance optimizations) but is signed with the debug keystore. It installs directly over a debug build without requiring release keystore configuration, making it ideal for evaluating real-world app and Compose rendering performance.
+
+From this directory:
+
+```shell
+./gradlew :app:assembleFast
+```
+
+On Windows PowerShell:
+
+```powershell
+.\gradlew.bat :app:assembleFast
+```
+
+The fast APK is written to `app/build/outputs/apk/fast/app-fast.apk`.
 
 The app's current version and Android SDK configuration are defined in
 `app/build.gradle.kts`. The package ID is `sleepy.haven.browser`. It replaced the earlier
@@ -80,3 +99,15 @@ app/src/main/
   res/          Android strings, launcher icon, and other resources
 app/src/test/   JVM unit tests
 ```
+
+## Engine, extensions and Boosts
+
+- Pages run on **GeckoView** by default (`useGecko=true` in `gradle.properties`). Settings → Advanced
+  switches to the system WebView; the choice is read when the app starts.
+- **Extensions** (Settings → Extensions) are Firefox add-ons installed through GeckoView. Extensions
+  with a toolbar button show it in the 3-dot menu, and its popup opens over the page.
+- **Boosts** (3-dot menu → Boost) change one site's text size, colours, light/dark and removed elements.
+  They run through the built-in extension in `app/src/main/assets/extensions/haven-core/`, which is also
+  how the reader's extraction, the page colour and page zoom reach Gecko pages.
+- The reader extraction script exists twice: `ReaderExtractor.SCRIPT` (WebView) and inside
+  `content.js` (Gecko). Change both together.
