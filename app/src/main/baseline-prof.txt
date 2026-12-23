@@ -1,6 +1,0 @@
-# Hand-written baseline profile: the app's own code is compiled ahead of time,
-# so the first launch spends less time interpreting it. A profile recorded on a
-# device (a Macrobenchmark with BaselineProfileRule) is tighter; replace this
-# file with it when there is one.
-Lsleepy/haven/browser/**;
-HSPLsleepy/haven/browser/**->**(**)**
