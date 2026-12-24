@@ -92,32 +92,6 @@ internal fun SpacePageView(
 
     CompositionLocalProvider(LocalZenSidebarText provides sidebarText) {
     Column(modifier.fillMaxSize()) {
-        // Space title stays fixed; only the tab list below scrolls.
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = ZenSidebar.RowInset + ZenSidebar.RowContentStart)
-                .padding(top = 2.dp, bottom = 8.dp),
-        ) {
-            if (!space.icon.isNullOrEmpty()) {
-                // Same slot and gap as a tab row's favicon, so the header and
-                // the tab titles share one text column.
-                Box(Modifier.size(ZenSidebar.TabIcon), contentAlignment = Alignment.CenterStart) {
-                    ZenIconView(icon = space.icon, size = ZenSidebar.TabIcon)
-                }
-                Spacer(Modifier.width(ZenSidebar.IconGap))
-            }
-            Text(
-                text = space.name.ifEmpty { fallbackName },
-                style = ZenSidebar.SpaceTitle,
-                // The title is a little dimmer than the tabs below it, as in Zen.
-                color = zenSidebarTextColor().copy(alpha = 0.85f),
-                maxLines = rowTitleMaxLines(),
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
         Box(
             Modifier
                 .weight(1f)
@@ -133,6 +107,8 @@ internal fun SpacePageView(
                         var totalX = 0f
                         var totalY = 0f
                         var horizontalSwipe = false
+                        var released = false
+                        try {
                         while (true) {
                             val change = awaitPointerEvent().changes
                                 .firstOrNull { it.id == down.id } ?: break
@@ -143,6 +119,10 @@ internal fun SpacePageView(
 
                             if (!change.pressed) break
                             if (!horizontalSwipe) {
+                                // A held finger belongs to the row (its menu), not to the pager.
+                                if (change.isConsumed ||
+                                    change.uptimeMillis - down.uptimeMillis > viewConfiguration.longPressTimeoutMillis
+                                ) return@awaitEachGesture
                                 if (abs(totalX) > viewConfiguration.touchSlop &&
                                     abs(totalX) > abs(totalY) * 1.2f
                                 ) {
@@ -180,7 +160,12 @@ internal fun SpacePageView(
                             val target = nextIndex.takeIf {
                                 (abs(totalX) >= swipeThresholdPx || flung) && currentIndex >= 0 && it in spaces.indices
                             }
+                            released = true
                             currentOnSwipeEnd(totalX, target)
+                        }
+                        } finally {
+                            // A sync can restart this gesture mid-hold: never leave the page half way.
+                            if (horizontalSwipe && !released) currentOnSwipeEnd(totalX, null)
                         }
                     }
                 },

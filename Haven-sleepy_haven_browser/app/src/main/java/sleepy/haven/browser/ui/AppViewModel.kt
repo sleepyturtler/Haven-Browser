@@ -455,6 +455,7 @@ class AppViewModel(
     private var activityJob: Job? = null
     private var reviewJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var awaitingInstallPermission = false
     private var reloading = false
     private var bootstrapped = false
     private var appEventsCollected = false
@@ -750,6 +751,7 @@ class AppViewModel(
         val release = _availableUpdate.value ?: return
         val url = release.apkUrl ?: return
         if (_updateDownload.value.downloading) return
+        awaitingInstallPermission = false
         updateDownloadJob?.cancel()
         updateDownloadJob = viewModelScope.launch {
             _updateDownload.value = UpdateDownloadState(downloading = true)
@@ -765,6 +767,7 @@ class AppViewModel(
                         _availableUpdate.value = null
                     }
                     InstallOutcome.PERMISSION_REQUESTED -> {
+                        awaitingInstallPermission = true
                         _updateDownload.value = UpdateDownloadState()
                     }
                     InstallOutcome.FAILED -> {
@@ -780,7 +783,15 @@ class AppViewModel(
         }
     }
 
+    /** Back from the permission screen: opens the installer without another tap. */
+    fun resumeUpdate() {
+        if (awaitingInstallPermission && appContext.packageManager.canRequestPackageInstalls()) {
+            downloadUpdate()
+        }
+    }
+
     private fun cancelUpdateDownload() {
+        awaitingInstallPermission = false
         updateDownloadJob?.cancel()
         updateDownloadJob = null
         _updateDownload.value = UpdateDownloadState()

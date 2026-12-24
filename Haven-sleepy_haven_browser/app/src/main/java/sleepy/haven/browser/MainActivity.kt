@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -847,6 +848,11 @@ private fun SpacesBrowserRoot(viewModel: AppViewModel) {
         WhatsNewSheet(onDismiss = { viewModel.dismissWhatsNew() })
     }
 
+    LifecycleResumeEffect(Unit) {
+        viewModel.resumeUpdate()
+        onPauseOrDispose {}
+    }
+
     availableUpdate?.let { release ->
         UpdateDialog(
             release = release,
@@ -868,7 +874,7 @@ private fun SpacesBrowserRoot(viewModel: AppViewModel) {
 
     // Asked once, in front of the first browser the reader opens, however it
     // opens — signed in or not. Back does nothing: Continue is the answer.
-    if (!blockingAsked && activeBrowserLaunch != null) {
+    if (!blockingAsked && !showOnboarding && activeBrowserLaunch != null) {
         Dialog(
             onDismissRequest = {},
             properties = DialogProperties(

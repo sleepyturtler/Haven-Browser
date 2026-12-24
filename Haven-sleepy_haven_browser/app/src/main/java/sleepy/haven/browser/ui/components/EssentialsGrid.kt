@@ -125,7 +125,6 @@ private fun EssentialTile(
                 customActions = listOf(CustomAccessibilityAction(renameText) { showRename = true; true })
             },
         shape = press.shape,
-        border = liftBorder(),
         colors = CardDefaults.cardColors(
             // Same lift color as the top-bar cards (iOS: Palette.lift) so all
             // tile backgrounds match across the screen.

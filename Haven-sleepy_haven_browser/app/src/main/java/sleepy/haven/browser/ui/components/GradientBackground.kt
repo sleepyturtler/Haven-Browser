@@ -87,11 +87,12 @@ fun ZenSpaceGradientBackground(
         // seven times stronger than the soft default, and follows the theme's
         // texture from none to heavy.
         val texture = activeTexture.coerceIn(0.0, 1.0)
-        val grain = if (matchZen) 0.04 + texture * 0.5 else 0.022 + texture * 0.04
+        // matchZen follows the desktop slider exactly: none at 0, heavy at 1.
+        val grain = if (matchZen) texture * 0.5 else 0.022 + texture * 0.04
         Box(
             Modifier
                 .fillMaxSize()
-                .noise(grain.toFloat()),
+                .zenNoise(grain.toFloat(), desktop = matchZen),
         )
     }
 }
@@ -150,8 +151,6 @@ private fun ThemeBackgroundSnapshot(
     }
 }
 
-private fun Modifier.noise(opacity: Float): Modifier =
-    zenNoise(opacity)
 
 private fun ZenSpaces.ZenSpaceTheme?.toDotColors(darken: Boolean): List<ZenThemeDotColor> =
     this?.dots.orEmpty().map {

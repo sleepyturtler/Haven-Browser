@@ -130,25 +130,21 @@ internal fun gradientBrushesFor(
  * grayscale with per-pixel alpha `round(v * 0.25)`.
  */
 object ZenNoiseTexture {
-    @Volatile
-    private var cached: Bitmap? = null
+    private val soft by lazy { make(0.25) }
+    private val strong by lazy { make(1.0) }
 
-    fun bitmap(): Bitmap {
-        cached?.let { return it }
-        synchronized(this) {
-            cached?.let { return it }
+    fun bitmap(desktop: Boolean = false): Bitmap = if (desktop) strong else soft
+
+    private fun make(strength: Double): Bitmap {
             val size = 64
             val pixels = IntArray(size * size)
             val rng = java.util.Random()
             for (i in pixels.indices) {
                 val v = rng.nextInt(256)
-                val a = Math.round(v * 0.25).toInt().coerceIn(0, 255)
+                val a = Math.round(v * strength).toInt().coerceIn(0, 255)
                 pixels[i] = (a shl 24) or (v shl 16) or (v shl 8) or v
             }
-            val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
-            cached = bmp
-            return bmp
-        }
+            return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
     }
 }
 
@@ -156,8 +152,10 @@ object ZenNoiseTexture {
  * Tiled overlay pass on top of content — port of `ZenNoiseOverlay`
  * (`Image(resizable:.tile).opacity(o).blendMode(.overlay)`).
  */
-fun Modifier.zenNoise(opacity: Float): Modifier = drawWithCache {
-    val shader = BitmapShader(ZenNoiseTexture.bitmap(), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+fun Modifier.zenNoise(opacity: Float, desktop: Boolean = false): Modifier = drawWithCache {
+    val shader = BitmapShader(ZenNoiseTexture.bitmap(desktop), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+    // One-pixel grain disappears on a dense phone screen: size it in dp, like the desktop's.
+    if (desktop) shader.setLocalMatrix(android.graphics.Matrix().apply { setScale(density, density) })
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.shader = shader
         alpha = (opacity.coerceIn(0f, 1f) * 255).toInt()

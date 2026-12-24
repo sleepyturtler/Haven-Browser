@@ -1,5 +1,10 @@
 package sleepy.haven.browser.ui.screens
 
+import sleepy.haven.browser.data.ContentBlockingSettings
+import sleepy.haven.browser.data.ContentBlocking
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -88,11 +93,11 @@ import sleepy.haven.browser.ui.theme.ZenTheme
 import sleepy.haven.browser.ui.theme.ZenPrimaryButton
 import kotlinx.coroutines.launch
 
-private const val PAGE_COUNT = 3
+private const val PAGE_COUNT = 6
 
 /**
- * The first-run onboarding: three pages, one headline each (the spaces,
- * saving from other apps, the browser). Skip at the top, the dots and one
+ * The first-run onboarding: three intro pages (spaces, saving from other apps,
+ * the browser), then privacy, AI and default browser choices. Skip at the top, the dots and one
  * button at the bottom. Mirrors iOS `OnboardingView`.
  */
 @Composable
@@ -101,6 +106,14 @@ fun OnboardingScreen(onFinish: () -> Unit) {
     val pager = rememberPagerState { PAGE_COUNT }
     val scope = rememberCoroutineScope()
     val haptic = rememberHaptic()
+    var blocking by remember { mutableStateOf(ContentBlockingSettings()) }
+    var sawPrivacy by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(pager.currentPage) { if (pager.currentPage >= 3) sawPrivacy = true }
+    // Answering here replaces the separate question before the first page; skipping keeps it.
+    val finish = {
+        if (sawPrivacy) ContentBlocking.answerSetup(blocking)
+        onFinish()
+    }
     // A tick as each slide settles into place, whether swiped or stepped.
     LaunchedEffect(pager) {
         snapshotFlow { pager.settledPage }.drop(1).collect { haptic.tick() }
@@ -113,11 +126,10 @@ fun OnboardingScreen(onFinish: () -> Unit) {
         scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }
     }
 
-    val wash = zen.coral.copy(alpha = if (zen.isDark) 0.16f else 0.09f).compositeOver(zen.paper)
     Box(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(0f to wash, 0.5f to zen.paper))
+            .onboardingGradient(zen)
             // Nothing below takes a touch while the onboarding is up.
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
     ) {
@@ -133,7 +145,10 @@ fun OnboardingScreen(onFinish: () -> Unit) {
             // it instead of being cut at the pages' top edge.
             Box(Modifier.weight(1f).fillMaxWidth()) {
             HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
-                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (page == 3) PrivacySetupPage(zen, blocking) { blocking = it }
+                if (page == 4) AiSetupPage(zen)
+                if (page == 5) BrowserSetupPage(zen)
+                if (page < 3) Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Spacer(Modifier.height(48.dp))
                     Box(
                         Modifier
@@ -172,7 +187,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                 Row(
                     Modifier
                         .alpha(skipAlpha)
-                        .clickable(enabled = !isLastPage, onClick = onFinish)
+                        .clickable(enabled = !isLastPage, onClick = finish)
                         .padding(horizontal = 20.dp)
                         .heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -218,7 +233,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                 text = stringResource(if (isLastPage) R.string.onboarding_start else R.string.onboarding_continue),
                 onClick = {
                     if (isLastPage) {
-                        onFinish()
+                        finish()
                     } else {
                         scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }
                     }

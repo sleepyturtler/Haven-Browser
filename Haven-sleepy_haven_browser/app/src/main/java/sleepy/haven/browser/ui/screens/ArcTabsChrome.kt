@@ -1,5 +1,14 @@
 package sleepy.haven.browser.ui.screens
 
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -443,6 +452,7 @@ internal fun SpacePanel(
                 }
             }
 
+            val barSelected = centre
             Column(
                 Modifier
                     .fillMaxSize()
@@ -475,7 +485,8 @@ internal fun SpacePanel(
                                         }
                                         // Catches a page mid-flight where it is.
                                         if (dragStart.isNaN()) dragStart = position
-                                        position = dragStart - totalX / panelWidth[0]
+                                        // One swipe turns one page, however far the finger wanders.
+                                        position = dragStart - (totalX / panelWidth[0]).coerceIn(-1f, 1f)
                                     },
                                     onSwipeEnd = { _, targetIndex ->
                                         dragStart = Float.NaN
@@ -507,6 +518,107 @@ internal fun SpacePanel(
                                 )
                             }
                         }
+                    }
+                }
+                if (spaces.size > 1) {
+                    SpaceBar(
+                        spaces = spaces,
+                        selected = barSelected,
+                        onSelect = { settleTo(it.toFloat(), it) },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** The spaces at the foot of the panel. Holding grows it; sliding along it switches. */
+@Composable
+private fun SpaceBar(
+    spaces: List<ZenSpaces.ZenSpace>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val zen = LocalZenColors.current
+    val select by rememberUpdatedState(onSelect)
+    val current by rememberUpdatedState(selected)
+    var held by remember { mutableStateOf(false) }
+    val grow by animateFloatAsState(
+        targetValue = if (held) 1.3f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
+        label = "spaceBarGrow",
+    )
+    val fallback = stringResource(R.string.share_workspace)
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = spaces.getOrNull(selected)?.name?.ifEmpty { fallback }.orEmpty(),
+            style = ZenType.rounded(14, FontWeight.SemiBold),
+            color = zen.ink,
+            maxLines = 1,
+            modifier = Modifier.graphicsLayer {
+                alpha = ((grow - 1f) / 0.3f).coerceIn(0f, 1f)
+                translationY = -(grow - 1f) * 32.dp.toPx()
+            },
+        )
+        Row(
+            Modifier
+                .graphicsLayer {
+                    scaleX = grow
+                    scaleY = grow
+                    transformOrigin = TransformOrigin(0.5f, 1f)
+                }
+                .widthIn(max = 56.dp * spaces.size + 8.dp)
+                .clip(RoundedCornerShape(50))
+                .background(zen.lift)
+                .padding(4.dp)
+                .pointerInput(spaces.size) {
+                    awaitEachGesture {
+                        var last = current
+                        fun pick(x: Float) {
+                            val slot = (x / size.width * spaces.size).toInt().coerceIn(0, spaces.lastIndex)
+                            if (slot != last) {
+                                last = slot
+                                select(slot)
+                            }
+                        }
+                        val down = awaitFirstDown()
+                        down.consume()
+                        held = true
+                        try {
+                            pick(down.position.x)
+                            while (true) {
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                change.consume()
+                                if (!change.pressed) break
+                                pick(change.position.x)
+                            }
+                        } finally {
+                            held = false
+                        }
+                    }
+                },
+        ) {
+            spaces.forEachIndexed { i, space ->
+                val name = space.name.ifEmpty { fallback }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (i == selected) zen.ink.copy(alpha = 0.16f) else Color.Transparent)
+                        .semantics {
+                            contentDescription = name
+                            this.selected = i == selected
+                            onClick { select(i); true }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (space.icon.isNullOrEmpty()) {
+                        Text(name.take(1), style = ZenType.rounded(15, FontWeight.SemiBold), color = zen.ink)
+                    } else {
+                        ZenIconView(icon = space.icon, size = 20.dp, foreground = zen.ink)
                     }
                 }
             }

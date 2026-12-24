@@ -21,6 +21,8 @@ object ApkDownload {
     ): File = withContext(Dispatchers.IO) {
         val folder = target.parentFile
         if (folder != null && !folder.isDirectory) folder.mkdirs()
+        // Only a complete download is ever renamed to [target], so reuse it.
+        if (target.isFile && target.length() > 0L) return@withContext target
         val part = File(target.path + ".part")
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
@@ -46,6 +48,7 @@ object ApkDownload {
                 }
             }
             check(done > 0L) { "The update file is empty." }
+            check(total == null || done == total) { "The download was cut short." }
             target.delete()
             check(part.renameTo(target)) { "Could not save the update." }
             target

@@ -1,6 +1,8 @@
 package sleepy.haven.browser.ui.sheets
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.AlertDialog
@@ -13,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import sleepy.haven.browser.R
+import sleepy.haven.browser.ai.markdown
 import sleepy.haven.browser.data.AppRelease
 import sleepy.haven.browser.ui.UpdateDownloadState
 
@@ -35,7 +38,7 @@ fun UpdateDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.update_available_title)) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     stringResource(
                         R.string.update_available_message,
@@ -46,7 +49,7 @@ fun UpdateDialog(
                 if (notes.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = notes,
+                        text = markdown(notes, MaterialTheme.colorScheme.surfaceContainerHighest),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -95,4 +98,4 @@ fun UpdateDialog(
     )
 }
 
-private const val MAX_NOTES_LENGTH = 600
+private const val MAX_NOTES_LENGTH = 4_000
