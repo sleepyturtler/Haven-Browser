@@ -13,7 +13,7 @@ import java.net.URL
  * tags and commits never start an update popup.
  */
 data class AppRelease(
-    /** The release tag without its leading "v", e.g. "1.8.0". */
+    /** The release tag without its leading "v", e.g. "1.8.0" or "1.8.0-rc1". */
     val version: String,
     val tagName: String,
     val name: String,
@@ -70,10 +70,12 @@ object GitHubReleases {
         val releases = mutableListOf<AppRelease>()
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
-            // Only published releases: drafts and prereleases never prompt.
-            if (item.optBoolean("draft", false) || item.optBoolean("prerelease", false)) continue
+            // Only published releases: drafts never prompt. Prereleases count too.
+            if (item.optBoolean("draft", false)) continue
             val tagName = item.optString("tag_name").trim()
-            val version = ReleaseVersion.parse(tagName)?.joinToString(".") ?: continue
+            ReleaseVersion.parse(tagName) ?: continue
+            // Keeps a prerelease suffix like "-rc1", so the reader sees which one it is.
+            val version = tagName.removePrefix("v").removePrefix("V")
             val pageUrl = item.optString("html_url").takeIf { it.startsWith("https://") }
                 ?: "https://github.com/$REPO/releases/tag/$tagName"
             var apkUrl: String? = null
@@ -145,6 +147,16 @@ class AndroidUpdateSkippedStore(context: Context) : UpdateSkippedStore {
     }
 }
 
+/** What one update check found. */
+sealed interface UpdateCheckResult {
+    /** GitHub has a newer published release. */
+    data class Available(val release: AppRelease) : UpdateCheckResult
+    /** The running version is current (or its release was skipped). */
+    data object UpToDate : UpdateCheckResult
+    /** GitHub could not be reached or gave no answer. */
+    data object Failed : UpdateCheckResult
+}
+
 /**
  * Decides which release to tell the reader about. Kept free of Android types
  * where it can be, so the comparison is testable on the JVM.
@@ -153,22 +165,26 @@ class UpdateChecker(
     private val store: UpdateSkippedStore,
     private val fetchReleases: suspend () -> String = ReleaseFeed::fetch,
 ) {
-    /**
-     * The newer release to show in the popup, or null when the app is current,
-     * GitHub has no newer release, the check failed, or the reader skipped it.
-     */
-    suspend fun check(currentVersion: String): AppRelease? {
+    /** The full result of one check. */
+    suspend fun checkResult(currentVersion: String, ignoreSkipped: Boolean = false): UpdateCheckResult {
         val json = try {
             fetchReleases()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            return null
+            return UpdateCheckResult.Failed
         }
-        val release = GitHubReleases.latest(json, currentVersion) ?: return null
-        if (store.skippedVersion() == release.version) return null
-        return release
+        val release = GitHubReleases.latest(json, currentVersion) ?: return UpdateCheckResult.UpToDate
+        if (!ignoreSkipped && store.skippedVersion() == release.version) return UpdateCheckResult.UpToDate
+        return UpdateCheckResult.Available(release)
     }
+
+    /**
+     * The newer release to show in the popup, or null when the app is current,
+     * GitHub has no newer release, the check failed, or the reader skipped it.
+     */
+    suspend fun check(currentVersion: String): AppRelease? =
+        (checkResult(currentVersion) as? UpdateCheckResult.Available)?.release
 
     /** Stops this release's popup from showing again on this phone. */
     fun skip(release: AppRelease) {

@@ -268,7 +268,12 @@ fun AiSheet(viewModel: MiniBrowserViewModel, url: String, isPrivate: Boolean) {
             SpeechReady(onCancel = { calling = false }) {
                 val voiceId = remember { settings.providerId("voice") }
                 val voice = remember { settings.provider(voiceId) }
-                VoiceMode(voice, PROVIDERS[voiceId] ?: voiceId, ::pageText) { calling = false }
+                val voiceName = when (voiceId) {
+                    "server" -> stringResource(R.string.ai_provider_server)
+                    "local" -> stringResource(R.string.ai_provider_local)
+                    else -> stringResource(R.string.ai_provider_nano)
+                }
+                VoiceMode(voice, voiceName, ::pageText) { calling = false }
             }
         } else {
             AskBar(question, { question = it }, voiceOn && running == 0, { calling = true }) {

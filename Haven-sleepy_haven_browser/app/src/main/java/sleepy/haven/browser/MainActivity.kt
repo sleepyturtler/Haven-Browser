@@ -307,38 +307,41 @@ class MainActivity : ComponentActivity() {
         val keyguard = getSystemService(android.app.KeyguardManager::class.java)
         // No screen lock on the phone: use the app's own PIN, or offer to set one (or skip).
         if (keyguard == null || !keyguard.isDeviceSecure) {
-            pinPrompt = if (sleepy.haven.browser.data.PrivatePin.isSet(this)) {
-                sleepy.haven.browser.ui.components.PrivatePinPrompt.ENTER
-            } else {
-                sleepy.haven.browser.ui.components.PrivatePinPrompt.SET
-            }
+            showPinPrompt()
             return
         }
         authenticating = true
         if (Build.VERSION.SDK_INT >= 30) {
-            val prompt = android.hardware.biometrics.BiometricPrompt.Builder(this)
-                .setTitle(getString(R.string.private_lock_prompt_title))
-                .setAllowedAuthenticators(
-                    android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                        android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-                )
-                .build()
-            prompt.authenticate(
-                android.os.CancellationSignal(),
-                mainExecutor,
-                object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult) {
-                        authenticating = false
-                        sleepy.haven.browser.ui.browser.PrivateGuard.unlocked()
-                    }
+            try {
+                val prompt = android.hardware.biometrics.BiometricPrompt.Builder(this)
+                    .setTitle(getString(R.string.private_lock_prompt_title))
+                    .setAllowedAuthenticators(
+                        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                            android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                    )
+                    .build()
+                prompt.authenticate(
+                    android.os.CancellationSignal(),
+                    mainExecutor,
+                    object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult) {
+                            authenticating = false
+                            sleepy.haven.browser.ui.browser.PrivateGuard.unlocked()
+                        }
 
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                        // Cancelled or failed: the lock screen stays, with its button to try again.
-                        authenticating = false
-                        sleepy.haven.browser.ui.browser.PrivateGuard.unlockCancelled()
-                    }
-                },
-            )
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                            // Cancelled or failed: the lock screen stays, with its button to try again.
+                            authenticating = false
+                            sleepy.haven.browser.ui.browser.PrivateGuard.unlockCancelled()
+                        }
+                    },
+                )
+            } catch (e: Exception) {
+                // The system prompt is unavailable here: the app must not close.
+                // Use the app's own PIN instead.
+                authenticating = false
+                showPinPrompt()
+            }
         } else {
             @Suppress("DEPRECATION")
             val intent = keyguard.createConfirmDeviceCredentialIntent(getString(R.string.private_lock_prompt_title), null)
@@ -348,6 +351,15 @@ class MainActivity : ComponentActivity() {
             } else {
                 credentialLauncher.launch(intent)
             }
+        }
+    }
+
+    /** The app's own PIN dialog: enter the saved PIN, or offer to set one (or skip). */
+    private fun showPinPrompt() {
+        pinPrompt = if (sleepy.haven.browser.data.PrivatePin.isSet(this)) {
+            sleepy.haven.browser.ui.components.PrivatePinPrompt.ENTER
+        } else {
+            sleepy.haven.browser.ui.components.PrivatePinPrompt.SET
         }
     }
 
@@ -443,6 +455,8 @@ private fun SpacesBrowserRoot(viewModel: AppViewModel) {
     val whatsNewVisible by viewModel.whatsNewVisible.collectAsState()
     val availableUpdate by viewModel.availableUpdate.collectAsState()
     val updateDownload by viewModel.updateDownload.collectAsState()
+    val updateChecking by viewModel.updateChecking.collectAsState()
+    val updateCheckResult by viewModel.updateCheckResult.collectAsState()
     val blockingAsked by ContentBlocking.asked.collectAsState()
     val signedIn = session != null
 
@@ -793,6 +807,9 @@ private fun SpacesBrowserRoot(viewModel: AppViewModel) {
                 showSettings = false
                 openBrowser(url, null)
             },
+            updateChecking = updateChecking,
+            updateCheckResult = updateCheckResult,
+            onCheckForUpdate = { viewModel.checkForUpdateNow() },
             onDone = { showSettings = false },
         )
     }

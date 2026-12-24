@@ -58,6 +58,7 @@ import sleepy.haven.browser.data.SearchEngine
 import sleepy.haven.browser.data.SearchEngineValidation
 import sleepy.haven.browser.data.SyncKind
 import sleepy.haven.browser.data.ThemeMode
+import sleepy.haven.browser.data.UpdateCheckResult
 import kotlinx.coroutines.flow.StateFlow
 import sleepy.haven.browser.sync.ZenSpaces
 import sleepy.haven.browser.ui.PreferencesState
@@ -123,6 +124,10 @@ fun SettingsSheet(
     onOpenUrl: ((String) -> Unit)? = null,
     /** An archived page was taken out of the archive and should open again. */
     onOpenArchivedUrl: ((String) -> Unit)? = null,
+    /** The update card: a manual check is running, and what the last one found. */
+    updateChecking: Boolean = false,
+    updateCheckResult: UpdateCheckResult? = null,
+    onCheckForUpdate: () -> Unit = {},
     onDone: () -> Unit,
 ) {
     var editingShortcut by remember { mutableStateOf<sleepy.haven.browser.data.SiteShortcut?>(null) }
@@ -262,6 +267,12 @@ fun SettingsSheet(
                         )
 
                         SettingsAiSection(onOpenAi = { page = SettingsPage.AI })
+
+                        SettingsUpdateSection(
+                            checking = updateChecking,
+                            result = updateCheckResult,
+                            onCheckNow = onCheckForUpdate,
+                        )
 
                         SettingsFooter()
                         Text(

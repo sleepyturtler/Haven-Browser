@@ -7,6 +7,8 @@
     <!-- Tells "offline" from "server not found" in the browser and retries when the network returns. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The private-page lock asks for fingerprint, face or the screen lock. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- Download progress: the notification, the service that keeps the app alive for it, and the Android 16 Live Update. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

@@ -36,7 +36,7 @@ android {
         versionCode = 16
         versionName = "0.1.2"
         // Shown at the bottom of Settings. Change both with every build handed over.
-        buildConfigField("int", "BUILD_NUMBER", "41")
+        buildConfigField("int", "BUILD_NUMBER", "47")
         buildConfigField("String", "BUILD_DATE", "\"2026-12-23\"")
         vectorDrawables { useSupportLibrary = true }
         // GeckoView ships a large native library per ABI: build only the ones listed.

@@ -29,6 +29,7 @@ import sleepy.haven.browser.data.SnapshotCache
 import sleepy.haven.browser.data.SpacesSyncCacheOps
 import sleepy.haven.browser.data.ToolbarPlacement
 import sleepy.haven.browser.data.UpdateChecker
+import sleepy.haven.browser.data.UpdateCheckResult
 import sleepy.haven.browser.data.WhatsNewController
 import sleepy.haven.browser.data.WhatsNewRepository
 import sleepy.haven.browser.favicon.FaviconLoader
@@ -427,6 +428,14 @@ class AppViewModel(
     private val _updateDownload = MutableStateFlow(UpdateDownloadState())
     val updateDownload: StateFlow<UpdateDownloadState> = _updateDownload
 
+    /** A manual "Check now" from the Settings update card is running. */
+    private val _updateChecking = MutableStateFlow(false)
+    val updateChecking: StateFlow<Boolean> = _updateChecking
+
+    /** What the last manual "Check now" found; null before the first one. */
+    private val _updateCheckResult = MutableStateFlow<UpdateCheckResult?>(null)
+    val updateCheckResult: StateFlow<UpdateCheckResult?> = _updateCheckResult
+
     private val _reviewRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val reviewRequests: SharedFlow<Unit> = _reviewRequests
 
@@ -700,6 +709,33 @@ class AppViewModel(
             if (release != null) {
                 _updateDownload.value = UpdateDownloadState()
                 _availableUpdate.value = release
+            }
+        }
+    }
+
+    /**
+     * Checks GitHub now, from the Settings update card. Shows the popup when a
+     * newer release exists, also when the reader skipped that release before.
+     */
+    fun checkForUpdateNow() {
+        val checker = updateChecker ?: return
+        if (_updateChecking.value) return
+        _updateChecking.value = true
+        _updateCheckResult.value = null
+        viewModelScope.launch {
+            val result = try {
+                checker.checkResult(appVersion, ignoreSkipped = true)
+            } catch (e: CancellationException) {
+                _updateChecking.value = false
+                throw e
+            } catch (_: Exception) {
+                UpdateCheckResult.Failed
+            }
+            _updateChecking.value = false
+            _updateCheckResult.value = result
+            if (result is UpdateCheckResult.Available) {
+                _updateDownload.value = UpdateDownloadState()
+                _availableUpdate.value = result.release
             }
         }
     }

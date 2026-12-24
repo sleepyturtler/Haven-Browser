@@ -603,6 +603,17 @@
     <string name="update_failed">The update could not be downloaded. Check your connection and try again.</string>
     <string name="update_retry">Try again</string>
 
+    <!-- Update card in Settings -->
+    <string name="settings_section_updates">Updates</string>
+    <string name="settings_update_title">App update</string>
+    <string name="settings_update_current">You have version %1$s.</string>
+    <string name="settings_update_check_now">Check now</string>
+    <string name="settings_update_checking_button">Checking…</string>
+    <string name="settings_update_checking">Checking GitHub…</string>
+    <string name="settings_update_up_to_date">You are up to date.</string>
+    <string name="settings_update_available">Version %1$s is ready on GitHub.</string>
+    <string name="settings_update_failed">Could not check for updates. Check your connection.</string>
+
     <!-- Private page PIN -->
     <string name="private_pin_set_title">Set a private PIN</string>
     <string name="private_pin_set_message">This phone has no screen lock. Enter a PIN code for private pages, or skip and have no protection.</string>

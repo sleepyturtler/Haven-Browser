@@ -15,13 +15,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -227,35 +225,18 @@ fun PinchSummary(
                 .drawBehind { drawRect(zen.background, alpha = 1f - grow.value) },
         ) {
             // Soft blobs: each fades to nothing at its edge, stretching and drifting as it goes.
-            // Each blob is painted once into its own layer; the drift only moves and scales that
-            // layer, so no radial gradient is redrawn per frame.
-            if (rootSize.width > 0) {
+            Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value * (1f - grow.value) }) {
                 colors.forEachIndexed { i, color ->
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                alpha = reveal.value * (1f - grow.value)
-                                val t = time + i * 2.1f
-                                transformOrigin = TransformOrigin(0.5f, 0.24f)
-                                translationX = rootSize.width * 0.32f * cos(t)
-                                translationY = rootSize.height * 0.1f * sin(t * 2f)
-                                val r = (0.7f + 0.08f * sin(t * 3f)) / 0.7f
-                                scaleX = r * (1f + 0.25f * sin(t * 2f))
-                                scaleY = r * (1f + 0.25f * cos(t))
-                                compositingStrategy = CompositingStrategy.Offscreen
-                            }
-                            .drawWithCache {
-                                val centre = Offset(size.width * 0.5f, size.height * 0.24f)
-                                val radius = size.width * 0.7f
-                                val brush = Brush.radialGradient(
-                                    listOf(color.copy(alpha = 0.6f), Color.Transparent),
-                                    centre,
-                                    radius,
-                                )
-                                onDrawBehind { drawCircle(brush, radius, centre) }
-                            },
-                    )
+                    val t = time + i * 2.1f
+                    val centre = Offset(size.width * (0.5f + 0.32f * cos(t)), size.height * (0.24f + 0.1f * sin(t * 2)))
+                    val radius = size.width * (0.7f + 0.08f * sin(t * 3))
+                    scale(1f + 0.25f * sin(t * 2), 1f + 0.25f * cos(t), centre) {
+                        drawCircle(
+                            Brush.radialGradient(listOf(color.copy(alpha = 0.6f), Color.Transparent), centre, radius),
+                            radius,
+                            centre,
+                        )
+                    }
                 }
             }
             Column(

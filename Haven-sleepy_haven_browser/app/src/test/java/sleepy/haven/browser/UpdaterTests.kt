@@ -10,6 +10,7 @@ import org.junit.Test
 import sleepy.haven.browser.data.GitHubReleases
 import sleepy.haven.browser.data.ReleaseVersion
 import sleepy.haven.browser.data.UpdateChecker
+import sleepy.haven.browser.data.UpdateCheckResult
 import sleepy.haven.browser.data.UpdateSkippedStore
 
 class UpdaterTests {
@@ -41,10 +42,10 @@ class UpdaterTests {
     }
 
     @Test
-    fun picksNewestPublishedReleaseAndIgnoresDraftsAndPrereleases() {
+    fun picksNewestPublishedReleaseAndIgnoresDrafts() {
         val release = GitHubReleases.latest(feed, "1.7.2")
         assertNotNull(release)
-        assertEquals("1.7.9", release!!.version)
+        assertEquals("1.8.0-rc1", release!!.version)
     }
 
     @Test
@@ -75,13 +76,29 @@ class UpdaterTests {
         val store = FakeStore()
         val checker = UpdateChecker(store, fetchReleases = { feed })
         val first = checker.check("1.7.2")
-        assertEquals("1.7.9", first?.version)
+        assertEquals("1.8.0-rc1", first?.version)
 
         checker.skip(first!!)
-        assertEquals("1.7.9", store.skippedVersion())
+        assertEquals("1.8.0-rc1", store.skippedVersion())
         assertNull(checker.check("1.7.2"))
 
         val newerFeed = feed.replace("v1.7.9", "v1.8.1")
         assertEquals("1.8.1", checker.check("1.7.2")?.version)
+    }
+
+    @Test
+    fun manualCheckShowsSkippedReleaseAndReportsOutcome() = runTest {
+        val store = FakeStore(skipped = "1.8.0-rc1")
+        val checker = UpdateChecker(store, fetchReleases = { feed })
+
+        // The startup check keeps a skipped release hidden; a manual check shows it.
+        assertNull(checker.check("1.7.2"))
+        val result = checker.checkResult("1.7.2", ignoreSkipped = true)
+        assertTrue(result is UpdateCheckResult.Available)
+        assertEquals("1.8.0-rc1", (result as UpdateCheckResult.Available).release.version)
+
+        assertEquals(UpdateCheckResult.UpToDate, checker.checkResult("1.8.0-rc1", ignoreSkipped = true))
+        val failing = UpdateChecker(FakeStore(), fetchReleases = { error("offline") })
+        assertEquals(UpdateCheckResult.Failed, failing.checkResult("1.7.2", ignoreSkipped = true))
     }
 }
