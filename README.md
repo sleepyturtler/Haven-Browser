@@ -83,4 +83,6 @@ script's usage before running it.
 - This repo was originally a fork of [Tara Browser by Kjell6](https://github.com/Kjell6/Tara-Browser). A lot of the code comes from that repo.
 - This browser is HEAVILY inspired by Arc Search.
 
-- 
+
+### Obtanium
+https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/sleepyturtler/Haven-Browser
