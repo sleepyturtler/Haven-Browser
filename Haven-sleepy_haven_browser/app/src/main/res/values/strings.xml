@@ -665,6 +665,8 @@
     <string name="ai_download_failed">Download failed.</string>
     <string name="ai_delete">Delete</string>
     <string name="ai_features">Features</string>
+    <string name="tabs_move_up">Move up</string>
+    <string name="tabs_move_down">Move down</string>
     <string name="ai_summarize_page">Summarize page</string>
     <string name="ai_summarize_subtitle">Pinch a page to summarize it. %1$s</string>
     <string name="ai_ask_page">Ask this page</string>

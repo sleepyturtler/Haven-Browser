@@ -1,5 +1,7 @@
 package sleepy.haven.browser.ui.components
 
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -269,6 +271,8 @@ fun TabRow(
     modifier: Modifier = Modifier,
     deleting: Boolean = false,
     /** Normal (unpinned) tabs never carry a `folderId`, so they rename but do not move. */
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
     isNormalTab: Boolean = false,
     /** Null when the tab sits at the space root. Marked in the picker and not written. */
     currentFolderId: String? = null,
@@ -289,6 +293,12 @@ fun TabRow(
     val renameText = stringResource(R.string.tabs_rename)
     val moveText = stringResource(R.string.tabs_move)
     val pinText = stringResource(R.string.tabs_pin)
+    val upText = stringResource(R.string.tabs_move_up)
+    val downText = stringResource(R.string.tabs_move_down)
+    val moves = listOfNotNull(
+        onMoveUp?.let { Triple(upText, Icons.Outlined.KeyboardArrowUp, it) },
+        onMoveDown?.let { Triple(downText, Icons.Outlined.KeyboardArrowDown, it) },
+    )
     val titleText = displayTitle(tab)
     val folderFallback = stringResource(R.string.tabs_folder)
     val rootFallback = stringResource(R.string.share_workspace)
@@ -323,6 +333,8 @@ fun TabRow(
                     add(CustomAccessibilityAction(renameText) { showRename = true; true })
                     if (offersMove) add(CustomAccessibilityAction(moveText) { showMove = true; true })
                     if (deletable) add(CustomAccessibilityAction(deleteText) { onDelete(); true })
+                    onMoveUp?.let { add(CustomAccessibilityAction(upText) { it(); true }) }
+                    onMoveDown?.let { add(CustomAccessibilityAction(downText) { it(); true }) }
                 }
             },
     ) {
@@ -357,9 +369,25 @@ fun TabRow(
         ) {
             val offersPin = TabPin.offersPin(isNormalTab)
             val itemCount = (if (offersPin) 1 else 0) + 1 +
-                (if (offersMove) 1 else 0) + (if (deletable) 1 else 0)
+                (if (offersMove) 1 else 0) + (if (deletable) 1 else 0) + moves.size
             ZenMenuGroup(index = 0, count = 1) {
                 var itemIndex = 0
+                moves.forEach { (text, icon, move) ->
+                    ZenMenuItem(
+                        text = {
+                            Text(text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        },
+                        leadingIcon = {
+                            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(20.dp))
+                        },
+                        onClick = {
+                            menuOpen = false
+                            move()
+                        },
+                        index = itemIndex++,
+                        count = itemCount,
+                    )
+                }
                 if (offersPin) {
                     ZenMenuItem(
                         text = {

@@ -66,6 +66,7 @@ internal fun SpacePageView(
     onRenameTab: (String, String) -> Unit,
     onMoveTab: (String, String?) -> Unit = { _, _ -> },
     onPinTab: (String) -> Unit = {},
+    onReorderTab: (String, List<String>, Int) -> Unit = { _, _, _ -> },
     onOpenUrl: (String, String?) -> Unit,
     modifier: Modifier = Modifier,
     /** Shown above the tabs and scrolling with them: the space's essentials. */
@@ -78,6 +79,12 @@ internal fun SpacePageView(
     val folderAccent = remember(space.theme) { folderAccentFor(space.theme) }
     val sidebarText = sidebarTextTintFor(space.theme, LocalZenColors.current.isDark)
     val listState = rememberLazyListState()
+    val pinnedIds = space.pinned.map { it.id }
+    val tabIds = space.tabs.map { it.id }
+    // Null at either end of a section, which hides that menu item.
+    fun shift(section: List<String>, id: String, delta: Int): (() -> Unit)? =
+        if (section.getOrNull(section.indexOf(id) + delta) == null) null
+        else ({ onReorderTab(id, section, delta) })
     val swipeThresholdPx = with(LocalDensity.current) { 64.dp.toPx() }
     // The gesture block outlives recompositions: it must call the latest callbacks, not the first.
     val currentOnSwipeProgress by rememberUpdatedState(onSwipeProgress)
@@ -187,6 +194,8 @@ internal fun SpacePageView(
                                 currentFolderId = null,
                                 spaceName = moveSpaceName,
                                 moveFolders = moveFolders,
+                                onMoveUp = shift(pinnedIds, item.id, -1),
+                                onMoveDown = shift(pinnedIds, item.id, 1),
                                 onDelete = { onDeleteTab(item.id) },
                                 onRename = { label -> onRenameTab(item.tab.id, label) },
                                 onMove = { folderId -> onMoveTab(item.tab.id, folderId) },
@@ -248,6 +257,8 @@ internal fun SpacePageView(
                                     deletable = true,
                                     modifier = Modifier.padding(horizontal = ZenSidebar.RowInset),
                                     isNormalTab = true,
+                                    onMoveUp = shift(tabIds, item.id, -1),
+                                    onMoveDown = shift(tabIds, item.id, 1),
                                     onDelete = { onDeleteTab(item.id) },
                                     onRename = { label -> onRenameTab(item.tab.id, label) },
                                     onPin = { onPinTab(item.tab.id) },

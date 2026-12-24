@@ -1000,6 +1000,30 @@ object SpacesSyncService {
     }
 
     /**
+     * Moves a top-level tab one place up ([delta] -1) or down (+1) among [section], the ids
+     * shown with it, by rewriting the space's `children`. One conditional write, retried once.
+     */
+    suspend fun reorderTab(context: Context, spaceId: String, id: String, section: List<String>, delta: Int) {
+        if (AccountStore.isDemo(context)) return
+        AccountStore.withClient(context) { client ->
+            withContext(Dispatchers.IO) {
+                ensureWritable(client)
+                for (attempt in 1..2) {
+                    val read = client.getCollectionWithMetadata(collection)
+                    val space = parentRecord(null, spaceId, decryptedFrom(client, read.records))
+                        ?: throw SyncError.Conflict("reorder '$id': space record not found")
+                    val write = childrenWrite(space) { SpacesSyncEdits.shifted(it, section, id, delta) }
+                        ?: break
+                    val outcome = client.postRecords(collection, listOf(write), read.lastModified)
+                    if (outcome is PostOutcome.Applied) break
+                    if (attempt == 2) throw SyncError.Conflict("reorder '$id': write rejected")
+                }
+            }
+        }
+        AppEvents.emitSnapshotStale()
+    }
+
+    /**
      * Turns a normal (unpinned) tab into a pinned tab at its space root: sets
      * `pinned`, clears `folderId`, and moves the id out of any folder's
      * `children` into the space's. Every other field is kept. A tab that is
@@ -1601,6 +1625,18 @@ object SpacesSyncService {
 /** Pure list rewrites shared with cache tests. */
 internal object SpacesSyncEdits {
     fun removing(id: String, children: List<String>): List<String> = children.filter { it != id }
+
+    /** [id] moved just past its neighbour in [section]; entries outside the section keep their order. */
+    fun shifted(children: List<String>, section: List<String>, id: String, delta: Int): List<String> {
+        val at = section.indexOf(id)
+        val neighbour = section.getOrNull(at + delta)
+        if (at < 0 || neighbour == null) return children
+        // Rows the desktop has not listed yet are shown at the end, so add them there first.
+        val out = union(children, section).toMutableList()
+        out.remove(id)
+        out.add(out.indexOf(neighbour) + if (delta > 0) 1 else 0, id)
+        return out
+    }
 
     /**
      * Order-preserving set union: existing order first, then first-seen

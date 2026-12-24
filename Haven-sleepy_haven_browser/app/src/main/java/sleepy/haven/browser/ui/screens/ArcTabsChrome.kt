@@ -113,6 +113,7 @@ class SpaceTabActions(
     val onRefresh: () -> Unit,
     /** A quiet refresh, for when the desktop tabs are opened: no spinner, no waiting. */
     val onSyncSilently: () -> Unit = {},
+    val onReorderTab: (String, String, List<String>, Int) -> Unit = { _, _, _, _ -> },
 )
 
 /**
@@ -196,6 +197,8 @@ private fun SpaceChip(
     val description = if (sending) stringResource(R.string.arc_send_to, name) else name
     Row(
         modifier = Modifier
+            // Before the layer: reports where the chip comes to rest, not where the spring starts it.
+            .onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }
             .graphicsLayer {
                 val p = progress.value
                 alpha = p.coerceIn(0f, 1f)
@@ -204,7 +207,6 @@ private fun SpaceChip(
                 scaleY = scale
                 translationX = -(1f - p) * pullBackPx
             }
-            .onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }
             .clip(shape)
             .background(
                 when {
@@ -502,6 +504,9 @@ internal fun SpacePanel(
                                         actions.onMoveTab(id, pageSpace.id, folderId)
                                     },
                                     onPinTab = { id -> actions.onPinTab(id, pageSpace.id) },
+                                    onReorderTab = { id, section, delta ->
+                                        actions.onReorderTab(pageSpace.id, id, section, delta)
+                                    },
                                     onOpenUrl = onOpenUrl,
                                     modifier = Modifier.fillMaxSize(),
                                     header = {
@@ -602,15 +607,17 @@ private fun SpaceBar(
         ) {
             spaces.forEachIndexed { i, space ->
                 val name = space.name.ifEmpty { fallback }
+                // Named apart from the semantics property `selected`, which would shadow it below.
+                val isCurrent = i == selected
                 Box(
                     Modifier
                         .weight(1f)
                         .height(40.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(if (i == selected) zen.ink.copy(alpha = 0.16f) else Color.Transparent)
+                        .background(if (isCurrent) zen.ink.copy(alpha = 0.16f) else Color.Transparent)
                         .semantics {
                             contentDescription = name
-                            this.selected = i == selected
+                            this.selected = isCurrent
                             onClick { select(i); true }
                         },
                     contentAlignment = Alignment.Center,

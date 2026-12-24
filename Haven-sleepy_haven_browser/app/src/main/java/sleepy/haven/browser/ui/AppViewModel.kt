@@ -127,6 +127,7 @@ interface BrowserRepository {
     suspend fun renameTab(id: String, label: String)
     suspend fun moveTab(id: String, spaceId: String, folderId: String?)
     suspend fun pinTab(id: String, spaceId: String)
+    suspend fun reorderTab(spaceId: String, id: String, section: List<String>, delta: Int) = Unit
     fun isDemo(): Boolean
     suspend fun loadCachedPasswords() = Unit
     suspend fun refreshPasswords() = Unit
@@ -172,6 +173,11 @@ internal class AndroidBrowserRepository(private val context: Context) : BrowserR
     override suspend fun moveTab(id: String, spaceId: String, folderId: String?) = withContext(Dispatchers.IO) {
         SpacesSyncService.moveTab(context, id, spaceId, folderId)
     }
+
+    override suspend fun reorderTab(spaceId: String, id: String, section: List<String>, delta: Int) =
+        withContext(Dispatchers.IO) {
+            SpacesSyncService.reorderTab(context, spaceId, id, section, delta)
+        }
 
     override suspend fun pinTab(id: String, spaceId: String) = withContext(Dispatchers.IO) {
         SpacesSyncService.pinTab(context, id, spaceId)
@@ -1142,6 +1148,17 @@ class AppViewModel(
             // move that never happened.
             runCatching { browserRepository.moveTab(id, spaceId, folderId) }
                 .onFailure { if (it !is CancellationException) reload() }
+        }
+    }
+
+    fun reorderTab(spaceId: String, id: String, section: List<String>, delta: Int) {
+        viewModelScope.launch {
+            runCatching { browserRepository.reorderTab(spaceId, id, section, delta) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    android.util.Log.e("SpacesSync", "reorder failed: $it")
+                    reload()
+                }
         }
     }
 

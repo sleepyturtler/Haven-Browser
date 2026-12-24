@@ -137,7 +137,14 @@ internal fun OpenPagesOverview(
     onSendRequest: (OpenPage) -> Unit,
     onSendActionReady: (((OpenPage, ZenSpaces.ZenSpace) -> Unit) -> Unit),
     onDropTargetChanged: (String?) -> Unit,
+    /** The space chips are showing: a tap puts them away, and a new drag drops the waiting card. */
+    chipsOpen: Boolean = false,
+    onDismissChips: () -> Unit = {},
+    onSendCancel: () -> Unit = {},
 ) {
+    val chipsShowing by androidx.compose.runtime.rememberUpdatedState(chipsOpen)
+    val dismissChips by androidx.compose.runtime.rememberUpdatedState(onDismissChips)
+    val cancelSend by androidx.compose.runtime.rememberUpdatedState(onSendCancel)
     val zen = LocalZenColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -442,6 +449,10 @@ internal fun OpenPagesOverview(
                                     }
                                     result
                                 }
+                                if (chipsShowing && (outcome == null || outcome == DeckTouch.TAP)) {
+                                    dismissChips()
+                                    if (outcome == DeckTouch.TAP) return@awaitEachGesture
+                                }
                                 if (outcome == null) {
                                     // Held still: the card's menu.
                                     touchedIndex?.let {
@@ -463,6 +474,7 @@ internal fun OpenPagesOverview(
                                     return@awaitEachGesture
                                 }
                                 if (outcome != DeckTouch.DRAG) return@awaitEachGesture
+                                cancelSend()
 
                                 dropTargetId = null
                                 dropTargetCenter = null

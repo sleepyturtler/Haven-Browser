@@ -678,6 +678,7 @@ private fun SpacesBrowserRoot(viewModel: AppViewModel) {
             onRenameTab = { id, label -> viewModel.renameTab(id, label) },
             onMoveTab = { id, spaceId, folderId -> viewModel.moveTab(id, spaceId, folderId) },
             onPinTab = { id, spaceId -> viewModel.pinTab(id, spaceId) },
+            onReorderTab = { spaceId, id, section, delta -> viewModel.reorderTab(spaceId, id, section, delta) },
             onSelectSpace = { viewModel.selectSpace(it) },
             onRefresh = { viewModel.refresh() },
             onSyncSilently = { viewModel.reload() },

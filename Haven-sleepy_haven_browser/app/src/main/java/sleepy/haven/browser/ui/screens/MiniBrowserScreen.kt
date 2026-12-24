@@ -1007,6 +1007,12 @@ fun MiniBrowserScreen(
                         },
                         onSendActionReady = { sendPageToSpace[0] = it },
                         onDropTargetChanged = { dropTargetSpaceId = it },
+                        chipsOpen = chipsExpanded,
+                        onDismissChips = {
+                            chipsExpanded = false
+                            sendingCardId = null
+                        },
+                        onSendCancel = { sendingCardId = null },
                     )
                 }
             }
@@ -1065,20 +1071,6 @@ fun MiniBrowserScreen(
         }
         val dockAlpha = dockFade.value
         if (showOverview && dockAlpha > 0f) {
-            // A tap anywhere else puts the chips away again.
-            if (chipsExpanded) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .zIndex(2f)
-                        .pointerInput(Unit) {
-                            detectTapGestures {
-                                chipsExpanded = false
-                                sendingCardId = null
-                            }
-                        },
-                )
-            }
             if (!newTabPageVisible) {
                 TabsIncognitoSwitch(
                     incognito = incognito,
