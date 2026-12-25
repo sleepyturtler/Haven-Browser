@@ -5,6 +5,8 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
@@ -39,14 +42,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -68,6 +76,8 @@ import sleepy.haven.browser.ui.theme.rowPressFeedback
 import sleepy.haven.browser.ui.theme.rowTitleMaxLines
 import sleepy.haven.browser.ui.theme.zenListItemColors
 import sleepy.haven.browser.ui.theme.zenMenuItemColors
+import sleepy.haven.browser.util.Haptics
+import kotlin.math.abs
 
 internal fun displayTitle(tab: ZenSpaces.ZenTab): String = tab.displayTitle
 
@@ -193,6 +203,7 @@ private fun SplitCell(
     onLongPress: () -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
+    val context = LocalContext.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -200,7 +211,10 @@ private fun SplitCell(
             .combinedClickable(
                 interactionSource = source,
                 indication = ripple(color = MaterialTheme.colorScheme.onSurface),
-                onClick = { onOpenUrl(tab.url, tab.displayTitle) },
+                onClick = {
+                    Haptics.perform(context, Haptics.Kind.CLICK)
+                    onOpenUrl(tab.url, tab.displayTitle)
+                },
                 onLongClick = onLongPress,
             ),
     ) {
@@ -270,6 +284,8 @@ fun TabRow(
     deletable: Boolean,
     modifier: Modifier = Modifier,
     deleting: Boolean = false,
+    /** This row is being dragged: a tint marks it among the others. */
+    highlighted: Boolean = false,
     /** Normal (unpinned) tabs never carry a `folderId`, so they rename but do not move. */
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null,
@@ -283,18 +299,32 @@ fun TabRow(
     onMove: (String?) -> Unit = {},
     /** Pins a normal tab to its space root. Only offered when [isNormalTab]. */
     onPin: () -> Unit = {},
+    /** Creates a folder around this tab; null hides the long-press action. */
+    onNewFolder: ((String) -> Unit)? = null,
+    /** Upward drag on the whole row, enabled only when set. */
+    onDragStart: (() -> Unit)? = null,
+    onDrag: ((Float) -> Unit)? = null,
+    onDragEnd: (() -> Unit)? = null,
+    onDragCancel: (() -> Unit)? = null,
     onOpenUrl: ((String, String?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showMove by remember { mutableStateOf(false) }
+    var showNewFolder by remember { mutableStateOf(false) }
     val deleteText = stringResource(R.string.tabs_delete)
     val renameText = stringResource(R.string.tabs_rename)
     val moveText = stringResource(R.string.tabs_move)
     val pinText = stringResource(R.string.tabs_pin)
     val upText = stringResource(R.string.tabs_move_up)
     val downText = stringResource(R.string.tabs_move_down)
+    val newFolderText = stringResource(R.string.tabs_new_folder)
+    val dragEnabled = onDragStart != null
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnDragCancel by rememberUpdatedState(onDragCancel)
     val moves = listOfNotNull(
         onMoveUp?.let { Triple(upText, Icons.Outlined.KeyboardArrowUp, it) },
         onMoveDown?.let { Triple(downText, Icons.Outlined.KeyboardArrowDown, it) },
@@ -306,9 +336,14 @@ fun TabRow(
     val offersMove = TabMove.offersMove(renames = true, isNormalTab = isNormalTab) &&
         moveDestinations.any { !it.isCurrent }
     val source = remember { MutableInteractionSource() }
+    var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     Surface(
-        color = Color.Transparent,
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+        } else {
+            Color.Transparent
+        },
         shape = RoundedCornerShape(ZenSidebar.RowRadius),
         modifier = modifier
             .padding(vertical = ZenSidebar.RowGap)
@@ -319,6 +354,7 @@ fun TabRow(
                 interactionSource = source,
                 indication = ripple(color = MaterialTheme.colorScheme.onSurface),
                 onClick = {
+                    Haptics.perform(context, Haptics.Kind.CLICK)
                     if (onOpenUrl != null) {
                         onOpenUrl(tab.url, tab.displayTitle)
                     } else {
@@ -327,9 +363,81 @@ fun TabRow(
                 },
                 onLongClick = { menuOpen = true },
             )
+            .then(
+                if (dragEnabled) {
+                    // The whole row drags, but only upward. Sideways pulls stay
+                    // with the space pager, downward with the list scroll.
+                    Modifier
+                        // Inside the row's layer, so positions map to the screen
+                        // and not to the moving row itself.
+                        .onGloballyPositioned { rowCoords = it }
+                        .pointerInput(Unit) {
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            // Measure on the screen: the row moves under the finger,
+                            // so row-local positions would feed back and judder.
+                            fun onScreen(p: Offset): Offset =
+                                rowCoords?.takeIf { it.isAttached }?.localToRoot(p) ?: p
+                            var totalX = 0f
+                            var totalY = 0f
+                            var last = onScreen(down.position)
+                            var decided = false
+                            var dragging = false
+                            var ended = false
+                            try {
+                                while (true) {
+                                    val change = awaitPointerEvent().changes
+                                        .firstOrNull { it.id == down.id } ?: break
+                                    val position = onScreen(change.position)
+                                    val dx = position.x - last.x
+                                    val dy = position.y - last.y
+                                    last = position
+                                    totalX += dx
+                                    totalY += dy
+                                    if (!change.pressed) {
+                                        if (dragging) {
+                                            change.consume()
+                                            ended = true
+                                            currentOnDragEnd?.invoke()
+                                        }
+                                        break
+                                    }
+                                    if (!decided) {
+                                        // A held finger opens the row menu instead.
+                                        if (change.uptimeMillis - down.uptimeMillis >
+                                            viewConfiguration.longPressTimeoutMillis
+                                        ) break
+                                        if (abs(totalX) > slop || abs(totalY) > slop) {
+                                            decided = true
+                                            if (totalY < 0f && abs(totalY) > abs(totalX) * 1.2f) {
+                                                dragging = true
+                                                Haptics.perform(context, Haptics.Kind.CONFIRM)
+                                                currentOnDragStart?.invoke()
+                                                change.consume()
+                                                currentOnDrag?.invoke(totalY)
+                                            } else {
+                                                break
+                                            }
+                                        }
+                                    } else if (dragging) {
+                                        change.consume()
+                                        currentOnDrag?.invoke(dy)
+                                    }
+                                }
+                            } finally {
+                                if (dragging && !ended) currentOnDragCancel?.invoke()
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .semantics {
                 customActions = buildList {
                     if (TabPin.offersPin(isNormalTab)) add(CustomAccessibilityAction(pinText) { onPin(); true })
+                    if (onNewFolder != null) add(CustomAccessibilityAction(newFolderText) { showNewFolder = true; true })
                     add(CustomAccessibilityAction(renameText) { showRename = true; true })
                     if (offersMove) add(CustomAccessibilityAction(moveText) { showMove = true; true })
                     if (deletable) add(CustomAccessibilityAction(deleteText) { onDelete(); true })
@@ -369,7 +477,8 @@ fun TabRow(
         ) {
             val offersPin = TabPin.offersPin(isNormalTab)
             val itemCount = (if (offersPin) 1 else 0) + 1 +
-                (if (offersMove) 1 else 0) + (if (deletable) 1 else 0) + moves.size
+                (if (onNewFolder != null) 1 else 0) + (if (offersMove) 1 else 0) +
+                (if (deletable) 1 else 0) + moves.size
             ZenMenuGroup(index = 0, count = 1) {
                 var itemIndex = 0
                 moves.forEach { (text, icon, move) ->
@@ -458,6 +567,30 @@ fun TabRow(
                         count = itemCount,
                     )
                 }
+                if (onNewFolder != null) {
+                    ZenMenuItem(
+                        text = {
+                            Text(
+                                newFolderText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.CreateNewFolder,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            showNewFolder = true
+                        },
+                        index = itemIndex++,
+                        count = itemCount,
+                    )
+                }
                 if (deletable) {
                     ZenMenuItem(
                         text = {
@@ -490,6 +623,16 @@ fun TabRow(
                 }
             }
         }
+    }
+
+    if (showNewFolder && onNewFolder != null) {
+        NewFolderDialog(
+            onDismiss = { showNewFolder = false },
+            onConfirm = { value ->
+                showNewFolder = false
+                onNewFolder(value)
+            },
+        )
     }
 
     if (showRename) {
@@ -543,6 +686,41 @@ internal fun RenameTabDialog(
                 shapes = ButtonDefaults.shapes(),
             ) {
                 Text(stringResource(R.string.tabs_rename))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun NewFolderDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var draft by remember { mutableStateOf("") }
+    val fallback = stringResource(R.string.tabs_new_folder_default)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.tabs_new_folder_title)) },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                placeholder = { Text(stringResource(R.string.tabs_new_folder_placeholder)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(draft.trim().ifEmpty { fallback }) },
+                shapes = ButtonDefaults.shapes(),
+            ) {
+                Text(stringResource(R.string.tabs_new_folder))
             }
         },
         dismissButton = {

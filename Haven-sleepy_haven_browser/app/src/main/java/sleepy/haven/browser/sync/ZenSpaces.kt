@@ -173,6 +173,8 @@ object ZenSpaces {
         val opacity: Double?,
         val texture: Double?,
         val lightness: Double?,
+        /** Zen's texture name: none, grain, sand, denim or tweed. */
+        val textureType: String? = null,
     ) {
         /** Hex accent colors; null when there are no dots (Swift semantics). */
         val gradientColors: List<String>?
@@ -205,7 +207,7 @@ object ZenSpaces {
                     }
                     else -> {}
                 }
-                return ZenSpaceTheme(type, dots, opacity, texture, lightness)
+                return ZenSpaceTheme(type, dots, opacity, texture, lightness, optStringOrNull(obj, "textureType"))
             }
 
             fun fromGradientColors(hexes: List<String>?, opacity: Double? = null, texture: Double? = null, lightness: Double? = null): ZenSpaceTheme =
@@ -221,7 +223,8 @@ object ZenSpaces {
         }
 
         override fun equals(other: Any?): Boolean = other is ZenSpaceTheme &&
-            other.dots == dots && other.opacity == opacity && other.texture == texture && other.lightness == lightness && other.type == type
+            other.dots == dots && other.opacity == opacity && other.texture == texture && other.lightness == lightness && other.type == type &&
+                other.textureType == textureType
 
         override fun hashCode(): Int = dots.hashCode()
     }
@@ -708,6 +711,7 @@ object ZenSpaces {
                 space.theme!!.opacity?.let { t.put("opacity", it) }
                 space.theme!!.texture?.let { t.put("texture", it) }
                 space.theme!!.lightness?.let { t.put("lightness", it) }
+                space.theme!!.textureType?.let { t.put("textureType", it) }
                 s.put("theme", t)
             }
             val colors = JSONArray()

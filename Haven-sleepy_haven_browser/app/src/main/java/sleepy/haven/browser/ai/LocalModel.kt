@@ -209,6 +209,7 @@ class LocalModelProvider(private val context: Context) : PageAiProvider {
         suspend fun delete(context: Context, model: File) = lock.withLock {
             kotlinx.coroutines.withContext(thread) { closeEngine() }
             model.delete()
+            sleepy.haven.browser.data.AppCache.modelDir(context).deleteRecursively()
             revision++
         }
 
@@ -232,7 +233,7 @@ class LocalModelProvider(private val context: Context) : PageAiProvider {
                 saved.edit().putBoolean(GPU_FAILED, true).putBoolean(GPU_PENDING, false).commit()
             }
             val path = file(context).absolutePath
-            val cache = context.cacheDir.path
+            val cache = sleepy.haven.browser.data.AppCache.modelDir(context).path
             if (saved.getBoolean(GPU_ON, GPU_DEFAULT) && !saved.getBoolean(GPU_FAILED, false)) {
                 val gpu = Engine(EngineConfig(modelPath = path, backend = Backend.GPU(), cacheDir = cache))
                 gpuBusy(true)

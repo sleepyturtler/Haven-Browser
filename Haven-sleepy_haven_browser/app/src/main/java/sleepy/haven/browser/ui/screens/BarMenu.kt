@@ -1,5 +1,7 @@
 package sleepy.haven.browser.ui.screens
 
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -90,6 +92,7 @@ internal fun ExpandedMenu(
     onForward: () -> Unit,
     onReload: () -> Unit,
     onCopyLink: () -> Unit,
+    onCopyOriginalLink: () -> Unit = onCopyLink,
     onTranslate: () -> Unit,
     translationActive: Boolean,
     translationLanguage: String,
@@ -199,9 +202,13 @@ internal fun ExpandedMenu(
                         tint = if (isBookmarked) zen.coral else zen.ink,
                     )
                 }
-                IconButton(
-                    onClick = onCopyLink,
-                    enabled = hasPage,
+                // Tap: super copy. Hold: the address exactly as it is.
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .combinedClickable(enabled = hasPage, onLongClick = onCopyOriginalLink, onClick = onCopyLink),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Link,

@@ -756,6 +756,24 @@ internal fun SettingsPrivacyBody(onClearWebsiteData: () -> Unit) {
                 icon = Icons.Outlined.DeleteOutline,
                 onClick = { confirmClearData = true },
             )
+            val context = androidx.compose.ui.platform.LocalContext.current
+            var cleared by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+            val bytes by androidx.compose.runtime.produceState(0L, cleared) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    sleepy.haven.browser.data.AppCache.size(context)
+                }
+            }
+            SettingsActionRow(
+                title = "Clear cache (${android.text.format.Formatter.formatShortFileSize(context, bytes)})",
+                icon = Icons.Outlined.DeleteOutline,
+                onClick = {
+                    runCatching {
+                        val gecko = sleepy.haven.browser.engine.HavenGecko.runtime(context).storageController
+                        gecko.clearData(org.mozilla.geckoview.StorageController.ClearFlags.ALL_CACHES).accept { cleared++ }
+                    }
+                    sleepy.haven.browser.data.AppCache.tidy(context)
+                },
+            )
         }
     }
 }

@@ -1,5 +1,7 @@
 package sleepy.haven.browser.ui.screens
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.delay
 import sleepy.haven.browser.engine.HavenMedia
@@ -58,6 +60,8 @@ internal fun MiniBrowserGeckoView(
     onOpenInNewPage: (String) -> Unit,
     /** Gecko opened a window that keeps its opener: [child] is shown as a page of its own. */
     onOpenPopup: (GeckoPage, String) -> Unit,
+    /** A window the page opened asked to close. */
+    onCloseRequest: () -> Unit = {},
     /** The page's saved back/forward list, read once when the page is built. */
     savedState: () -> String?,
     onSaveState: (String) -> Unit,
@@ -97,6 +101,27 @@ internal fun MiniBrowserGeckoView(
     val linkUnavailable by rememberUpdatedState(onLinkUnavailable)
     val pageRequests by rememberUpdatedState(requests)
     val popupOpened by rememberUpdatedState(onOpenPopup)
+    val closeRequested by rememberUpdatedState(onCloseRequest)
+    // An app link a page followed on its own: asked about, not dropped.
+    var askAppLink by remember { mutableStateOf<Uri?>(null) }
+    askAppLink?.let { link ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { askAppLink = null },
+            title = { androidx.compose.material3.Text("Open in another app?") },
+            text = { androidx.compose.material3.Text("This page wants to open a ${link.scheme}: link.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    askAppLink = null
+                    openURLExternally(context, link)
+                }) { androidx.compose.material3.Text("Open") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { askAppLink = null }) {
+                    androidx.compose.material3.Text("Cancel")
+                }
+            },
+        )
+    }
     val stateSaved by rememberUpdatedState(onSaveState)
     val themeColorChange by rememberUpdatedState(onSiteThemeColorChange)
     val blockedCountChange by rememberUpdatedState(onBlockedCountChange)
@@ -129,8 +154,10 @@ internal fun MiniBrowserGeckoView(
                     // Moving about inside a site stays in the browser; only arriving
                     // from somewhere else hands the link to the site's app.
                     val here = Uri.parse(page.url).host?.removePrefix("www.")
+                    // A sign-in must come back to the page, not land in the site's app.
+                    val signingIn = page.isPopup || here in SIGN_IN_HOSTS
                     val staying = (parsed.scheme == "https" || parsed.scheme == "http") &&
-                        here != null && here == parsed.host?.removePrefix("www.")
+                        (signingIn || here != null && here == parsed.host?.removePrefix("www."))
                     return when (if (staying) BrowserLinkAction.LOAD_IN_WEBVIEW else action) {
                         BrowserLinkAction.OPEN_EXTERNALLY -> {
                             val app = appPackageFor(context, uri)
@@ -142,7 +169,12 @@ internal fun MiniBrowserGeckoView(
                             val blank = page.url.isEmpty() || page.url == "about:blank"
                             blank && (parsed.scheme == "https" || parsed.scheme == "http")
                         }
-                        BrowserLinkAction.BLOCK -> false
+                        BrowserLinkAction.BLOCK -> {
+                            if (!isWebScheme(parsed.scheme) && resolveHandlerPackage(context, parsed) != null) {
+                                askAppLink = parsed
+                            }
+                            false
+                        }
                         BrowserLinkAction.LOAD_IN_WEBVIEW -> true
                     }
                 }
@@ -185,6 +217,8 @@ internal fun MiniBrowserGeckoView(
                     popupOpened(child, uri)
                     return child
                 }
+
+                override fun onCloseRequest(page: GeckoPage) = closeRequested()
 
                 override fun onBlockedCount(page: GeckoPage, count: Int) = blockedCountChange(count)
 
@@ -314,3 +348,5 @@ internal fun MiniBrowserGeckoView(
 
 private fun hasSystemPermission(context: Context, permission: String): Boolean =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+private val SIGN_IN_HOSTS = setOf("accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "login.live.com")

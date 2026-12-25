@@ -67,7 +67,7 @@ private fun BlockingSwitches(
     showDetail: Boolean = true,
 ) {
     ZenListGroup {
-        for (category in BlockCategory.entries) {
+        for (category in BlockCategory.entries - BlockCategory.COOKIE_BANNERS) {
             val enabled = isEnabled(category)
             val detail = when {
                 !enabled -> stringResource(R.string.blocking_off_in_settings)

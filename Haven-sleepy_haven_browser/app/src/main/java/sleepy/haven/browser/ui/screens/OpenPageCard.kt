@@ -272,6 +272,10 @@ internal fun OpenPageCard(
                 onMenuDismiss()
                 copyLink(context, page.url)
             },
+            onSuperCopy = {
+                onMenuDismiss()
+                copyLink(context, sleepy.haven.browser.data.cleanUrl(page.url))
+            },
             onShare = {
                 onMenuDismiss()
                 onShare()
@@ -372,6 +376,7 @@ private fun PageCardMenu(
     onToggleKeep: () -> Unit,
     onPin: (PinDestination) -> Unit,
     onCopy: () -> Unit,
+    onSuperCopy: () -> Unit,
     onShare: () -> Unit,
     onAddAsApp: () -> Unit,
     onClose: () -> Unit,
@@ -401,13 +406,13 @@ private fun PageCardMenu(
         val showsHomePin = hasUrl && !page.isPrivate
         val homePins by PinnedPages.pins.collectAsState()
         val homePinned = homePins.any { it.url == page.url }
-        val actionCount = (if (canKeep) 1 else 0) + (if (showsPin) 1 else 0) + (if (hasUrl) 2 else 0) +
+        val actionCount = (if (canKeep) 1 else 0) + (if (showsPin) 1 else 0) + (if (hasUrl) 3 else 0) +
             (if (showsHomePin) 2 else 0)
         if (actionCount > 0) {
             val keepIndex = if (canKeep) 0 else -1
             val pinIndex = if (canKeep) 1 else 0
             val copyIndex = if (showsPin) pinIndex + 1 else pinIndex
-            val shareIndex = copyIndex + 1
+            val shareIndex = copyIndex + 2
             val appIndex = shareIndex + 1
             val homeIndex = appIndex + 1
             ZenMenuGroup(index = 0, count = 2) {
@@ -452,6 +457,13 @@ private fun PageCardMenu(
                         text = { Text(stringResource(R.string.kept_copy_link)) },
                         onClick = onCopy,
                         index = copyIndex,
+                        count = actionCount,
+                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                    )
+                    ZenMenuItem(
+                        text = { Text("Super copy") },
+                        onClick = onSuperCopy,
+                        index = copyIndex + 1,
                         count = actionCount,
                         leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
                     )
@@ -524,6 +536,7 @@ internal fun LinkMenu(
     menu: BrowserHitMenu,
     onOpenInNewPage: () -> Unit,
     onCopy: () -> Unit,
+    onSuperCopy: () -> Unit,
     onShare: () -> Unit,
     onSaveImage: () -> Unit,
     onOpenImageInNewPage: () -> Unit,
@@ -545,19 +558,25 @@ internal fun LinkMenu(
                             text = { Text(stringResource(R.string.browser_open_in_new_page)) },
                             onClick = onOpenInNewPage,
                             index = 0,
-                            count = 3,
+                            count = 4,
                         )
                         ZenMenuItem(
                             text = { Text(stringResource(R.string.kept_copy_link)) },
                             onClick = onCopy,
                             index = 1,
-                            count = 3,
+                            count = 4,
+                        )
+                        ZenMenuItem(
+                            text = { Text("Super copy") },
+                            onClick = onSuperCopy,
+                            index = 2,
+                            count = 4,
                         )
                         ZenMenuItem(
                             text = { Text(stringResource(R.string.browser_share)) },
                             onClick = onShare,
-                            index = 2,
-                            count = 3,
+                            index = 3,
+                            count = 4,
                         )
                     }
                 }

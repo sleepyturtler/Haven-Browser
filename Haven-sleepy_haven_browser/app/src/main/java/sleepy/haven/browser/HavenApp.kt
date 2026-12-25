@@ -33,6 +33,7 @@ class HavenApp : Application() {
         AppContextHolder.initialize(this)
         FaviconLoader.initialize(this)
         ContentBlocking.start(this)
+        sleepy.haven.browser.data.AppCache.tidy(this)
         sleepy.haven.browser.data.PrivacySettings.start(this)
         SitePermissions.start(this)
         BrowserHistory.start(this)

@@ -679,6 +679,11 @@ private fun SpacesBrowserRoot(viewModel: AppViewModel) {
             onMoveTab = { id, spaceId, folderId -> viewModel.moveTab(id, spaceId, folderId) },
             onPinTab = { id, spaceId -> viewModel.pinTab(id, spaceId) },
             onReorderTab = { spaceId, id, section, delta -> viewModel.reorderTab(spaceId, id, section, delta) },
+            onReorderTabTo = { spaceId, id, section, targetIndex -> viewModel.reorderTabTo(spaceId, id, section, targetIndex) },
+            onCreateFolder = { spaceId, tabId, name -> viewModel.createFolder(spaceId, tabId, name) },
+            onRenameFolder = { spaceId, folderId, name -> viewModel.renameFolder(spaceId, folderId, name) },
+            onUnpackFolder = { spaceId, folderId -> viewModel.unpackFolder(spaceId, folderId) },
+            onDeleteFolder = { spaceId, folderId -> viewModel.deleteFolder(spaceId, folderId) },
             onSelectSpace = { viewModel.selectSpace(it) },
             onRefresh = { viewModel.refresh() },
             onSyncSilently = { viewModel.reload() },
@@ -689,6 +694,7 @@ private fun SpacesBrowserRoot(viewModel: AppViewModel) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (showOnboarding) {
             OnboardingScreen(
+                onSyncChoice = viewModel::setSyncChoice,
                 onFinish = {
                     onboardingStore.markCompleted()
                     showOnboarding = false
@@ -714,12 +720,12 @@ private fun SpacesBrowserRoot(viewModel: AppViewModel) {
                     MiniBrowserScreen(
                         pages = pages,
                         signedIn = signedIn,
-                        desktopTabsAvailable = signedIn && preferences.syncSpaces,
+                        desktopTabsAvailable = signedIn && (preferences.syncSpaces || preferences.syncTabs),
                         startsInOverview = presented.overview,
                         launchUrl = presented.url,
                         launchTitle = presented.title,
                         currentSpace = currentSpace,
-                        allSpaces = spaces,
+                        allSpaces = if (preferences.syncSpaces) spaces else emptyList(),
                         snapshot = browser.snapshot,
                         essentialsColumns = preferences.essentialsColumns,
                         spaceActions = spaceActions,

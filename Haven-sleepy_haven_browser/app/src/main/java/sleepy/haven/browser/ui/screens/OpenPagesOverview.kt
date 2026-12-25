@@ -1,5 +1,6 @@
 package sleepy.haven.browser.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -141,7 +142,16 @@ internal fun OpenPagesOverview(
     chipsOpen: Boolean = false,
     onDismissChips: () -> Unit = {},
     onSendCancel: () -> Unit = {},
+    /** What a pulled card can be dropped on: spaces, then computers (ids start with "pc:"). */
+    dropSpaces: List<ZenSpaces.ZenSpace> = spaces,
+    onSendComputer: (OpenPage, String) -> Unit = { _, _ -> },
+    /** The only place a tab can go: no chips, a long pull sends it there. */
+    soloTarget: ZenSpaces.ZenSpace? = null,
+    /** Cards on their way to a computer: out of the deck, closed only once the send succeeds. */
+    sendingAway: Set<String> = emptySet(),
 ) {
+    var soloArmed by remember { mutableStateOf(false) }
+    val solo by androidx.compose.runtime.rememberUpdatedState(soloTarget)
     val chipsShowing by androidx.compose.runtime.rememberUpdatedState(chipsOpen)
     val dismissChips by androidx.compose.runtime.rememberUpdatedState(onDismissChips)
     val cancelSend by androidx.compose.runtime.rememberUpdatedState(onSendCancel)
@@ -164,6 +174,15 @@ internal fun OpenPagesOverview(
         )
     }
     var focusJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    // The card the deck last ticked on: a slight haptic each time another card comes under the hand.
+    var tickedFocus by remember { mutableFloatStateOf(kotlin.math.round(focusValue)) }
+    fun tickCard(target: Float) {
+        val card = kotlin.math.round(target)
+        if (card != tickedFocus) {
+            tickedFocus = card
+            Haptics.perform(context, Haptics.Kind.SELECTION)
+        }
+    }
     fun snapFocus(target: Float) {
         focusJob?.cancel()
         focusJob = null
@@ -187,6 +206,8 @@ internal fun OpenPagesOverview(
     var cardDragY by remember { mutableFloatStateOf(0f) }
     var cardApproachProgress by remember { mutableFloatStateOf(0f) }
     val sendProgress = remember { Animatable(0f) }
+    // Eased, so the card doesn't snap smaller the moment the chips are measured.
+    val shownApproach by animateFloatAsState(cardApproachProgress, spring(stiffness = 900f), label = "cardApproach")
     var dropTargetId by remember { mutableStateOf<String?>(null) }
     var dropTargetCenter by remember { mutableStateOf<Offset?>(null) }
     var deckCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -197,7 +218,7 @@ internal fun OpenPagesOverview(
         siteThemeColor?.let(::siteGradientTheme)
     }
 
-    val open = openPages.filter { it.id != excludedCardId && it.id !in closed && it.isPrivate == showPrivate }
+    val open = openPages.filter { it.id != excludedCardId && it.id !in closed && it.id !in sendingAway && it.isPrivate == showPrivate }
     val known = order.mapNotNull { id -> open.firstOrNull { it.id == id } }
     // A popup can arrive while the deck is up; it is the newest.
     val cards = known + open.filter { it.id !in order }
@@ -224,7 +245,7 @@ internal fun OpenPagesOverview(
         val cardHeight = with(density) { deck.cardSize.height.toDp() }
         val chipApproachRangePx = max(deck.screen.height * 0.34f, with(density) { 200.dp.toPx() })
         val current by rememberUpdatedState(cards)
-        val currentSpaces by rememberUpdatedState(spaces)
+        val currentSpaces by rememberUpdatedState(dropSpaces)
         val currentSpaceChipBounds by rememberUpdatedState(spaceChipBounds)
         val interactive = expandingCardId == null
 
@@ -286,13 +307,37 @@ internal fun OpenPagesOverview(
             }
         }
 
+        /** To the only computer: off the bottom, the way it was pulled. */
+        fun sendDown(page: OpenPage, chipId: String) {
+            val list = current
+            val index = list.indexOfFirst { it.id == page.id }
+            if (index < 0) return
+            liftedId = page.id
+            scope.launch {
+                launch { gap.animateTo(1f, spring(stiffness = 500f, visibilityThreshold = 0.002f)) }
+                lift.animateTo(deck.screen.height, spring(stiffness = 500f, visibilityThreshold = 4f))
+                val target = focusAfterClosing(index, list.size)
+                onSendComputer(page, chipId)
+                liftedId = null
+                liftX.snapTo(0f)
+                lift.snapTo(0f)
+                gap.snapTo(0f)
+                snapFocus(target)
+            }
+        }
+
         fun sendToSpace(page: OpenPage, space: ZenSpaces.ZenSpace) {
+            val computer = space.id.startsWith("pc:")
             val target = spaceChipBounds[space.id]?.center?.let { center ->
                 rootToDeck(center)
             }
             if (target == null) {
                 onDropTargetChanged(null)
                 cardApproachProgress = 0f
+                if (computer) {
+                    sendDown(page, space.id)
+                    return
+                }
                 onPin(page, PinDestination.of(space))
                 throwAway(page)
                 return
@@ -315,9 +360,13 @@ internal fun OpenPagesOverview(
                     1f,
                     tween(durationMillis = 420, easing = FastOutSlowInEasing),
                 )
-                onPin(page, PinDestination.of(space))
                 val targetFocus = focusAfterClosing(index, list.size)
-                closed.add(page.id)
+                if (computer) {
+                    onSendComputer(page, space.id)
+                } else {
+                    onPin(page, PinDestination.of(space))
+                    closed.add(page.id)
+                }
                 liftedId = null
                 dropTargetId = null
                 dropTargetCenter = null
@@ -328,7 +377,17 @@ internal fun OpenPagesOverview(
                 scope.launch { sendProgress.snapTo(0f) }
                 gap.snapTo(0f)
                 snapFocus(targetFocus)
-                pages.close(page.id)
+                if (!computer) pages.close(page.id)
+            }
+        }
+
+        solo?.let { target ->
+            if (cardDragActive) {
+                androidx.compose.material3.Text(
+                    text = if (soloArmed) "Release to send to ${target.name}" else "Pull down to send to ${target.name}",
+                    color = zen.ink,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 110.dp).zIndex(10f),
+                )
             }
         }
 
@@ -468,6 +527,7 @@ internal fun OpenPagesOverview(
                                 }
                                 if (outcome == DeckTouch.TAP) {
                                     touchedIndex?.let { index ->
+                                        Haptics.perform(context, Haptics.Kind.CLICK)
                                         animateFocus(index.toFloat(), DeckOpenSpring)
                                         onOpen(list[index])
                                     }
@@ -492,7 +552,8 @@ internal fun OpenPagesOverview(
                                     abs(travelled.x) > abs(travelled.y) -> DeckDrag.SIDEWAYS
                                     else -> DeckDrag.IGNORED
                                 }
-                                var dragOrigin = down.position
+                                // Measured from where the drag was recognised, so the card doesn't jump by the slop.
+                                var dragOrigin = down.position + travelled
                                 val sidewaysStartY = travelled.y
                                 val startFocus = focusValue
                                 var requestedSend = false
@@ -523,6 +584,7 @@ internal fun OpenPagesOverview(
                                                 else -> raw
                                             }
                                             snapFocus(banded)
+                                            tickCard(banded)
                                             val leftScrollZone = startedInScrollZone &&
                                                 change.position.y !in scrollZoneTop..scrollZoneBottom
                                             val verticalDragUnlocked = if (startedInScrollZone) {
@@ -550,7 +612,7 @@ internal fun OpenPagesOverview(
                                                     it.addPosition(change.uptimeMillis, change.position)
                                                 }
                                                 val page = list[touchedIndex]
-                                                if (moved.y > 0f && canSend && !page.isPrivate) {
+                                                if (moved.y > 0f && canSend && !page.isPrivate && solo == null) {
                                                     if (!requestedSend) {
                                                         requestedSend = true
                                                         onSendRequest(page)
@@ -585,7 +647,12 @@ internal fun OpenPagesOverview(
                                             val page = list[touchedIndex!!]
                                             val rootPosition = deckCoordinates?.localToRoot(change.position)
                                             updateCardApproach(rootPosition, page, height > 0f)
-                                            if (!requestedSend && height > 0f && canSend && !page.isPrivate) {
+                                            val armed = solo != null && !page.isPrivate && height > 140.dp.toPx()
+                                            if (armed != soloArmed) {
+                                                soloArmed = armed
+                                                if (armed) Haptics.perform(context, Haptics.Kind.SELECTION)
+                                            }
+                                            if (!requestedSend && height > 0f && canSend && !page.isPrivate && solo == null) {
                                                 requestedSend = true
                                                 onSendRequest(page)
                                             }
@@ -624,6 +691,8 @@ internal fun OpenPagesOverview(
                                         val settled = kotlin.math.round(focusValue)
                                         val coasted = kotlin.math.round(focusValue + cardsPerSecond * 0.18f)
                                         val target = coasted.coerceIn(settled - 4f, settled + 4f).coerceIn(0f, last)
+                                        // A fling can carry the deck to a card no finger crossed.
+                                        tickCard(target)
                                         animateFocus(
                                             target,
                                             spring(stiffness = 220f, visibilityThreshold = 0.002f),
@@ -640,8 +709,12 @@ internal fun OpenPagesOverview(
                                             liftX.snapTo(draggedX)
                                             lift.snapTo(draggedY)
                                             cardDragActive = false
+                                            val soloSend = solo.takeIf { soloArmed }
+                                            soloArmed = false
 
-                                            if (isDismissed) {
+                                            if (soloSend != null) {
+                                                sendDown(page, soloSend.id)
+                                            } else if (isDismissed) {
                                                 throwAway(page, speed.y)
                                             } else {
                                                 val targetSpace = dropTargetId?.let { targetId ->
@@ -764,7 +837,7 @@ internal fun OpenPagesOverview(
                                 val approachProgress = sendingProgress * sendingProgress
                                 // Only the card in the hand shrinks as it nears a chip.
                                 val dragScale = if (page.id == liftedId) {
-                                    1f - 0.52f * cardApproachProgress
+                                    1f - 0.52f * shownApproach
                                 } else {
                                     1f
                                 }

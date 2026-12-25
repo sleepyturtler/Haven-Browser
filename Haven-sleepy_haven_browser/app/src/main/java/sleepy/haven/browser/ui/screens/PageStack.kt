@@ -211,6 +211,8 @@ internal fun PageStack(
                                 pages.capture(session)
                                 pages.open(url, openerId = session.id)
                             },
+                            // Only a window another page opened; closing returns to that page.
+                            onCloseRequest = { if (pages.store.page(session.id)?.openerId != null) pages.close(session.id) },
                             onOpenPopup = { child, url ->
                                 pages.capture(session)
                                 pages.openPopup(child, url, session.id)

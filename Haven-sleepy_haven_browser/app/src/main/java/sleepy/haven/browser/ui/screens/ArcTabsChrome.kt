@@ -1,13 +1,6 @@
 package sleepy.haven.browser.ui.screens
 
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -51,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -91,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import sleepy.haven.browser.R
 import sleepy.haven.browser.data.EssentialsColumns
+import sleepy.haven.browser.sync.DeviceTabsService
 import sleepy.haven.browser.sync.ZenSpaces
 import sleepy.haven.browser.ui.components.EssentialsGrid
 import sleepy.haven.browser.ui.components.ZenSpaceGradientBackground
@@ -114,6 +109,16 @@ class SpaceTabActions(
     /** A quiet refresh, for when the desktop tabs are opened: no spinner, no waiting. */
     val onSyncSilently: () -> Unit = {},
     val onReorderTab: (String, String, List<String>, Int) -> Unit = { _, _, _, _ -> },
+    /** A dragged tab landed at a place in its section. */
+    val onReorderTabTo: (String, String, List<String>, Int) -> Unit = { _, _, _, _ -> },
+    /** A new folder around a pinned tab, at the space root. */
+    val onCreateFolder: (String, String, String) -> Unit = { _, _, _ -> },
+    /** A folder long-press menu: rename the folder. */
+    val onRenameFolder: (String, String, String) -> Unit = { _, _, _ -> },
+    /** A folder long-press menu: unpack the folder. */
+    val onUnpackFolder: (String, String) -> Unit = { _, _ -> },
+    /** A folder long-press menu: delete the folder. */
+    val onDeleteFolder: (String, String) -> Unit = { _, _ -> },
 )
 
 /**
@@ -158,14 +163,13 @@ internal fun TabsTopBar(
                         )
                     }
                 }
-                if (sending) {
-                    Text(
-                        text = stringResource(R.string.arc_send_hint),
-                        style = ZenType.rounded(13, FontWeight.Medium),
-                        color = zen.ink.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(start = 20.dp, top = 8.dp),
-                    )
-                }
+                // Always takes its space, so the chips don't move while a card is aimed at them.
+                Text(
+                    text = stringResource(R.string.arc_send_hint),
+                    style = ZenType.rounded(13, FontWeight.Medium),
+                    color = zen.ink.copy(alpha = if (sending) 0.7f else 0f),
+                    modifier = Modifier.padding(start = 20.dp, top = 8.dp),
+                )
             }
         }
     }
@@ -339,9 +343,12 @@ internal fun SpacePanel(
     onSelectSpace: (Int) -> Unit,
     onOpenUrl: (String, String?) -> Unit,
     onDismiss: () -> Unit,
+    /** Opens on this computer's page instead of the space. Its tabs may still be loading. */
+    startComputer: DeviceTabsService.Computer? = null,
 ) {
     val isDark = LocalZenColors.current.isDark
     val scope = rememberCoroutineScope()
+    val haptic = sleepy.haven.browser.util.rememberHaptic()
     val lastIndex = spaces.lastIndex
     val index = spaces.indexOfFirst { it.id == space.id }.coerceAtLeast(0)
 
@@ -455,6 +462,56 @@ internal fun SpacePanel(
             }
 
             val barSelected = centre
+            val zenPinned = remember(spaces) {
+                spaces.flatMap { space ->
+                    essentialsForSpace(space) + space.pinned.flatMap { item ->
+                        when (item) {
+                            is ZenSpaces.ZenItem.Tab -> listOf(item.tab)
+                            is ZenSpaces.ZenItem.Folder -> item.folder.tabs
+                            is ZenSpaces.ZenItem.Split -> item.split.tabs
+                        }
+                    }
+                }.mapTo(HashSet()) { it.url }
+            }
+            val loaded = rememberComputers(zenPinned)
+            // Stands in until the fetch brings the real one, so the panel opens there.
+            val computers = if (startComputer == null || loaded.any { it.id == startComputer.id }) {
+                loaded
+            } else {
+                listOf(startComputer) + loaded
+            }
+            // Page 0 is Zen, then one page per Firefox computer.
+            val strip = rememberPageStrip(start = if (startComputer == null) 0 else 1)
+            var shownId by remember { mutableStateOf(startComputer?.id) }
+            LaunchedEffect(strip.target) {
+                shownId = computers.getOrNull(strip.target - 1)?.id
+            }
+            // A fetch can reorder the computers: stay on the same one.
+            LaunchedEffect(computers.map { it.id }) {
+                val at = computers.indexOfFirst { it.id == shownId }
+                if (at >= 0) {
+                    if (strip.target != at + 1) strip.jump(at + 1)
+                } else if (strip.target > computers.size) {
+                    strip.jump(0)
+                }
+            }
+            val onFirefox by remember { derivedStateOf { strip.position > 0.5f } }
+            val zenColors = LocalZenColors.current
+            val firefox = rememberFirefoxColors()
+            val chromeColors = if (onFirefox) firefox else zenColors
+            var switchHeld by remember { mutableStateOf(false) }
+            var spaceBarShown by remember { mutableStateOf(true) }
+            // Left alone while the switch is held, so it doesn't move from under the finger.
+            if (!switchHeld) spaceBarShown = !onFirefox
+            if (computers.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .zIndex(50f)
+                        .graphicsLayer { alpha = strip.position.coerceIn(0f, 1f) }
+                        .background(firefox.background),
+                )
+            }
             Column(
                 Modifier
                     .fillMaxSize()
@@ -463,8 +520,20 @@ internal fun SpacePanel(
                     .navigationBarsPadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                BottomSheetDefaults.DragHandle()
-                Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                BottomSheetDefaults.DragHandle(color = chromeColors.ink.copy(alpha = 0.4f))
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clipToBounds()
+                        .pageSwipe(
+                            strip = strip,
+                            lastPage = computers.size,
+                            enabled = { strip.target > 0 },
+                            onTurn = { haptic.tick() },
+                        ),
+                ) {
+                    Box(Modifier.fillMaxSize().graphicsLayer { translationX = -strip.position * size.width }) {
                     for (i in window) {
                         val pageSpace = spaces[i]
                         key(pageSpace.id) {
@@ -477,7 +546,9 @@ internal fun SpacePanel(
                                 SpacePageView(
                                     space = pageSpace,
                                     spaces = spaces,
+                                    selectedIndex = index,
                                     onSelectSpace = onSelectSpace,
+                                    hasNextPage = computers.isNotEmpty(),
                                     onSwipeProgress = { totalX ->
                                         settleJob?.cancel()
                                         settleJob = null
@@ -486,13 +557,27 @@ internal fun SpacePanel(
                                             onSelectSpace(it)
                                         }
                                         // Catches a page mid-flight where it is.
-                                        if (dragStart.isNaN()) dragStart = position
+                                        if (dragStart.isNaN()) dragStart = position + strip.position
                                         // One swipe turns one page, however far the finger wanders.
-                                        position = dragStart - (totalX / panelWidth[0]).coerceIn(-1f, 1f)
+                                        val to = dragStart - (totalX / panelWidth[0]).coerceIn(-1f, 1f)
+                                        if (computers.isEmpty()) {
+                                            position = to
+                                        } else {
+                                            // Past the last space the pull carries on into Firefox.
+                                            position = to.coerceAtMost(lastIndex.toFloat())
+                                            strip.drag((to - lastIndex).coerceAtLeast(0f))
+                                        }
                                     },
                                     onSwipeEnd = { _, targetIndex ->
                                         dragStart = Float.NaN
-                                        if (targetIndex != null) {
+                                        val toFirefox = computers.isNotEmpty() && targetIndex == spaces.size
+                                        strip.settle(if (toFirefox) 1 else 0)
+                                        if (toFirefox) {
+                                            haptic.tick()
+                                            settleTo(lastIndex.toFloat())
+                                        } else if (targetIndex != null) {
+                                            // A small tick as a swipe lands on the next space.
+                                            if (targetIndex != index) haptic.tick()
                                             settleTo(targetIndex.toFloat(), targetIndex)
                                         } else {
                                             settleTo(index.toFloat())
@@ -506,6 +591,21 @@ internal fun SpacePanel(
                                     onPinTab = { id -> actions.onPinTab(id, pageSpace.id) },
                                     onReorderTab = { id, section, delta ->
                                         actions.onReorderTab(pageSpace.id, id, section, delta)
+                                    },
+                                    onReorderTabTo = { id, section, targetIndex ->
+                                        actions.onReorderTabTo(pageSpace.id, id, section, targetIndex)
+                                    },
+                                    onCreateFolder = { tabId, name ->
+                                        actions.onCreateFolder(pageSpace.id, tabId, name)
+                                    },
+                                    onRenameFolder = { folderId, name ->
+                                        actions.onRenameFolder(pageSpace.id, folderId, name)
+                                    },
+                                    onUnpackFolder = { folderId ->
+                                        actions.onUnpackFolder(pageSpace.id, folderId)
+                                    },
+                                    onDeleteFolder = { folderId ->
+                                        actions.onDeleteFolder(pageSpace.id, folderId)
                                     },
                                     onOpenUrl = onOpenUrl,
                                     modifier = Modifier.fillMaxSize(),
@@ -524,21 +624,58 @@ internal fun SpacePanel(
                             }
                         }
                     }
+                    }
+                    computers.forEachIndexed { i, computer ->
+                        key(computer.id) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { translationX = (i + 1 - strip.position) * size.width },
+                            ) {
+                                CompositionLocalProvider(LocalZenColors provides firefox) {
+                                    ComputerTabList(computer, onOpenUrl)
+                                }
+                            }
+                        }
+                    }
                 }
-                if (spaces.size > 1) {
-                    SpaceBar(
-                        spaces = spaces,
-                        selected = barSelected,
-                        onSelect = { settleTo(it.toFloat(), it) },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
+                // The computer switch sits to the right and pushes the spaces left.
+                CompositionLocalProvider(LocalZenColors provides chromeColors) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        if (spaces.size > 1 && spaceBarShown) {
+                            SpaceBar(
+                                spaces = spaces,
+                                selected = barSelected,
+                                onSelect = {
+                                    strip.settle(0)
+                                    settleTo(it.toFloat(), it)
+                                },
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                        if (computers.isNotEmpty()) {
+                            val page by remember { derivedStateOf { strip.position.roundToInt() } }
+                            ComputerSwitch(
+                                computers = computers,
+                                selected = page.coerceIn(0, computers.size),
+                                showZen = true,
+                                onSelect = { strip.settle(it) },
+                                onHeld = { switchHeld = it },
+                                modifier = Modifier.widthIn(max = 190.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/** The spaces at the foot of the panel. Holding grows it; sliding along it switches. */
+/** The spaces at the foot of the panel. */
 @Composable
 private fun SpaceBar(
     spaces: List<ZenSpaces.ZenSpace>,
@@ -547,88 +684,14 @@ private fun SpaceBar(
     modifier: Modifier = Modifier,
 ) {
     val zen = LocalZenColors.current
-    val select by rememberUpdatedState(onSelect)
-    val current by rememberUpdatedState(selected)
-    var held by remember { mutableStateOf(false) }
-    val grow by animateFloatAsState(
-        targetValue = if (held) 1.3f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
-        label = "spaceBarGrow",
-    )
     val fallback = stringResource(R.string.share_workspace)
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = spaces.getOrNull(selected)?.name?.ifEmpty { fallback }.orEmpty(),
-            style = ZenType.rounded(14, FontWeight.SemiBold),
-            color = zen.ink,
-            maxLines = 1,
-            modifier = Modifier.graphicsLayer {
-                alpha = ((grow - 1f) / 0.3f).coerceIn(0f, 1f)
-                translationY = -(grow - 1f) * 32.dp.toPx()
-            },
-        )
-        Row(
-            Modifier
-                .graphicsLayer {
-                    scaleX = grow
-                    scaleY = grow
-                    transformOrigin = TransformOrigin(0.5f, 1f)
-                }
-                .widthIn(max = 56.dp * spaces.size + 8.dp)
-                .clip(RoundedCornerShape(50))
-                .background(zen.lift)
-                .padding(4.dp)
-                .pointerInput(spaces.size) {
-                    awaitEachGesture {
-                        var last = current
-                        fun pick(x: Float) {
-                            val slot = (x / size.width * spaces.size).toInt().coerceIn(0, spaces.lastIndex)
-                            if (slot != last) {
-                                last = slot
-                                select(slot)
-                            }
-                        }
-                        val down = awaitFirstDown()
-                        down.consume()
-                        held = true
-                        try {
-                            pick(down.position.x)
-                            while (true) {
-                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                                change.consume()
-                                if (!change.pressed) break
-                                pick(change.position.x)
-                            }
-                        } finally {
-                            held = false
-                        }
-                    }
-                },
-        ) {
-            spaces.forEachIndexed { i, space ->
-                val name = space.name.ifEmpty { fallback }
-                // Named apart from the semantics property `selected`, which would shadow it below.
-                val isCurrent = i == selected
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (isCurrent) zen.ink.copy(alpha = 0.16f) else Color.Transparent)
-                        .semantics {
-                            contentDescription = name
-                            this.selected = isCurrent
-                            onClick { select(i); true }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (space.icon.isNullOrEmpty()) {
-                        Text(name.take(1), style = ZenType.rounded(15, FontWeight.SemiBold), color = zen.ink)
-                    } else {
-                        ZenIconView(icon = space.icon, size = 20.dp, foreground = zen.ink)
-                    }
-                }
-            }
+    val names = spaces.map { it.name.ifEmpty { fallback } }
+    SlideSwitch(names, selected, onSelect, slotWidth = 56.dp, modifier = modifier) { i ->
+        val icon = spaces[i].icon
+        if (icon.isNullOrEmpty()) {
+            Text(names[i].take(1), style = ZenType.rounded(15, FontWeight.SemiBold), color = zen.ink)
+        } else {
+            ZenIconView(icon = icon, size = 20.dp, foreground = zen.ink)
         }
     }
 }

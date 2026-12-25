@@ -816,6 +816,12 @@ internal fun BrowserPageScreen(
                         onStop = { session.engineStop() },
                         onCopyLink = {
                             if (effectiveUrl.isNotEmpty()) {
+                                copyLink(context, sleepy.haven.browser.data.cleanUrl(effectiveUrl))
+                                viewModel.confirmCopied()
+                            }
+                        },
+                        onCopyOriginalLink = {
+                            if (effectiveUrl.isNotEmpty()) {
                                 copyLink(context, effectiveUrl)
                                 viewModel.confirmCopied()
                             }
@@ -1002,6 +1008,10 @@ internal fun BrowserPageScreen(
             onCopy = {
                 hitMenu = null
                 menu.link?.let { copyLink(context, it) }
+            },
+            onSuperCopy = {
+                hitMenu = null
+                menu.link?.let { copyLink(context, sleepy.haven.browser.data.cleanUrl(it)) }
             },
             onShare = {
                 hitMenu = null

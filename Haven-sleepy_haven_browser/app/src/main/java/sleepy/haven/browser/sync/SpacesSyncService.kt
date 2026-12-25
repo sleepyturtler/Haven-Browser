@@ -1024,6 +1024,374 @@ object SpacesSyncService {
     }
 
     /**
+     * Reorders a top-level tab to [targetIndex] inside [section] (the ids shown
+     * together with it; the index is counted without the moved id, 0..size-1),
+     * rewriting `children`. One conditional write, retried once.
+     */
+    suspend fun reorderTabTo(context: Context, spaceId: String, id: String, section: List<String>, targetIndex: Int) {
+        if (AccountStore.isDemo(context)) {
+            SnapshotCache.reorderCachedTab(id, section, targetIndex, spaceId, System.currentTimeMillis())
+            AppEvents.emitSnapshotStale()
+            return
+        }
+        AccountStore.withClient(context) { client ->
+            withContext(Dispatchers.IO) {
+                ensureWritable(client)
+                for (attempt in 1..2) {
+                    val read = client.getCollectionWithMetadata(collection)
+                    val space = parentRecord(null, spaceId, decryptedFrom(client, read.records))
+                        ?: throw SyncError.Conflict("reorder '$id': space record not found")
+                    val write = childrenWrite(space) { SpacesSyncEdits.movedTo(it, section, id, targetIndex) }
+                        ?: break
+                    val outcome = client.postRecords(collection, listOf(write), read.lastModified)
+                    if (outcome is PostOutcome.Applied) break
+                    if (attempt == 2) throw SyncError.Conflict("reorder '$id': write rejected")
+                }
+            }
+        }
+        SnapshotCache.reorderCachedTab(id, section, targetIndex, spaceId, System.currentTimeMillis())
+        AppEvents.emitSnapshotStale()
+    }
+
+    /**
+     * Creates a folder at the space root that holds [tabId], a pinned tab.
+     * Writes the folder record, the tab's new `folderId` and the space's
+     * `children` (the folder takes the tab's place). [folderId] is the new
+     * record id, chosen by the caller so the cache can show it at once.
+     */
+    suspend fun createFolder(context: Context, spaceId: String, folderId: String, tabId: String, name: String) {
+        val folderName = name.trim()
+        fun cacheFolder() {
+            val current = SnapshotCache.cachedSnapshotShared ?: return
+            val tab = current.space(spaceId)?.pinned
+                ?.firstOrNull { it is ZenSpaces.ZenItem.Tab && it.tab.id == tabId }
+                ?.let { (it as ZenSpaces.ZenItem.Tab).tab } ?: return
+            SnapshotCache.createCachedFolder(
+                spaceId,
+                ZenSpaces.ZenFolder(
+                    id = folderId,
+                    name = folderName,
+                    icon = null,
+                    tabs = listOf(tab),
+                    order = listOf(tabId),
+                ),
+                tabId,
+                System.currentTimeMillis(),
+            )
+        }
+        if (AccountStore.isDemo(context)) {
+            if (SnapshotCache.cachedSnapshotShared == null) SnapshotCache.cache(DemoCatalog.snapshot)
+            cacheFolder()
+            AppEvents.emitSnapshotStale()
+            return
+        }
+        AccountStore.withClient(context) { client ->
+            withContext(Dispatchers.IO) {
+                ensureWritable(client)
+                if (SyncSafety.safeSyncEnabled) {
+                    createFolderSafe(client, spaceId, folderId, tabId, folderName)
+                } else {
+                    createFolderLegacy(client, spaceId, folderId, tabId, folderName)
+                }
+            }
+        }
+        cacheFolder()
+        AppEvents.emitSnapshotStale()
+    }
+
+    /** The new folder record, the tab's `folderId`, and the space `children` rewrite. */
+    private fun folderPlan(
+        spaceId: String,
+        folderId: String,
+        tabId: String,
+        name: String,
+        incoming: List<IncomingCleartext>,
+    ): MovePlan {
+        val space = parentRecord(null, spaceId, incoming) ?: return MovePlan.Missing
+        val tab = incoming.firstOrNull { it.id == tabId && it.kind == "tab" } ?: return MovePlan.Missing
+        // Folders hold pinned tabs only; normal tabs are left where they are.
+        if (isNormalTab(tab.data)) return MovePlan.Unchanged
+        val folder = JSONObject()
+            .put("id", folderId)
+            .put("kind", "folder")
+            .put(
+                "data",
+                JSONObject()
+                    .put("folderId", folderId)
+                    .put("name", name)
+                    .put("icon", JSONObject.NULL)
+                    .put("workspaceUuid", spaceId)
+                    .put("parentFolderId", JSONObject.NULL)
+                    .put("children", jsonArray(listOf(tabId))),
+            )
+        val tabData = JSONObject(tab.data.toString())
+        tabData.put("folderId", folderId)
+        val tabWrite = rewritten(tab, tabData)
+        val spaceWrite = childrenWrite(space) {
+            SpacesSyncEdits.replacing(tabId, listOf(folderId), it)
+        } ?: childrenWrite(space) {
+            SpacesSyncEdits.union(it, listOf(folderId))
+        }
+        return MovePlan.Writes(listOfNotNull(folder, tabWrite, spaceWrite))
+    }
+
+    private fun createFolderSafe(
+        client: SyncClient,
+        spaceId: String,
+        folderId: String,
+        tabId: String,
+        name: String,
+    ) {
+        var read = client.getCollectionWithMetadata(collection)
+        var incoming = decryptedFrom(client, read.records)
+        fun batchFor(list: List<IncomingCleartext>): List<JSONObject> =
+            when (val plan = folderPlan(spaceId, folderId, tabId, name, list)) {
+                MovePlan.Missing -> throw SyncError.Conflict("new folder '$folderId': record not found")
+                MovePlan.Unchanged -> emptyList()
+                is MovePlan.Writes -> plan.records
+            }
+        var batch = batchFor(incoming)
+        if (batch.isEmpty()) return
+        var outcome = client.postRecords(collection, batch, read.lastModified)
+        if (outcome is PostOutcome.PreconditionFailed || outcome is PostOutcome.PartialFailure) {
+            read = client.getCollectionWithMetadata(collection)
+            incoming = decryptedFrom(client, read.records)
+            batch = batchFor(incoming)
+            if (batch.isEmpty()) return
+            outcome = client.postRecords(collection, batch, read.lastModified)
+        }
+        when (outcome) {
+            is PostOutcome.Applied -> Unit
+            is PostOutcome.PreconditionFailed ->
+                throw SyncError.Conflict("new folder '$folderId': conditional write lost the race twice")
+            is PostOutcome.PartialFailure ->
+                throw SyncError.Conflict("new folder '$folderId': batch rejected (${failureSummary(outcome)})")
+        }
+    }
+
+    private fun createFolderLegacy(
+        client: SyncClient,
+        spaceId: String,
+        folderId: String,
+        tabId: String,
+        name: String,
+    ) {
+        val incoming = decryptedCollection(client)
+        when (val plan = folderPlan(spaceId, folderId, tabId, name, incoming)) {
+            MovePlan.Missing -> throw SyncError.Conflict("new folder '$folderId': record not found")
+            MovePlan.Unchanged -> Unit
+            is MovePlan.Writes -> for (record in plan.records) {
+                client.putRecord(collection = collection, id = record.getString("id"), obj = record)
+            }
+        }
+    }
+
+    /** A folder record of [spaceId], matched by its `data.folderId`. */
+    private fun folderRecord(
+        folderId: String,
+        spaceId: String,
+        incoming: List<IncomingCleartext>,
+    ): IncomingCleartext? =
+        incoming.firstOrNull { rec ->
+            if (rec.kind != "folder" || !isTargetFolder(folderId, rec.data)) return@firstOrNull false
+            val owner = ZenSpaces.optStringOrNull(rec.data, "workspaceUuid")
+            owner == null || owner == spaceId
+        }
+
+    /** Writes a new [name] on a folder record. */
+    suspend fun renameFolder(context: Context, spaceId: String, folderId: String, name: String) {
+        val folderName = name.trim()
+        if (folderName.isEmpty()) return
+        if (AccountStore.isDemo(context)) {
+            SnapshotCache.renameCachedFolder(folderId, folderName, System.currentTimeMillis())
+            AppEvents.emitSnapshotStale()
+            return
+        }
+        AccountStore.withClient(context) { client ->
+            withContext(Dispatchers.IO) {
+                ensureWritable(client)
+                for (attempt in 1..2) {
+                    val read = client.getCollectionWithMetadata(collection)
+                    val incoming = decryptedFrom(client, read.records)
+                    val folder = folderRecord(folderId, spaceId, incoming)
+                        ?: throw SyncError.Conflict("rename folder '$folderId': record not found")
+                    val data = JSONObject(folder.data.toString()).put("name", folderName)
+                    val outcome = client.postRecords(collection, listOf(rewritten(folder, data)), read.lastModified)
+                    if (outcome is PostOutcome.Applied) break
+                    if (attempt == 2) throw SyncError.Conflict("rename folder '$folderId': write rejected")
+                }
+            }
+        }
+        SnapshotCache.renameCachedFolder(folderId, folderName, System.currentTimeMillis())
+        AppEvents.emitSnapshotStale()
+    }
+
+    /**
+     * Removes a folder and moves its tabs and sub-folders up one level, to
+     * the folder's parent (the space root for a top-level folder). Tabs get
+     * the parent `folderId`; sub-folders get the parent `parentFolderId`.
+     */
+    suspend fun unpackFolder(context: Context, spaceId: String, folderId: String) {
+        if (AccountStore.isDemo(context)) {
+            SnapshotCache.unpackCachedFolder(folderId, System.currentTimeMillis())
+            AppEvents.emitSnapshotStale()
+            return
+        }
+        AccountStore.withClient(context) { client ->
+            withContext(Dispatchers.IO) {
+                ensureWritable(client)
+                if (SyncSafety.safeSyncEnabled) {
+                    writePlanSafe(client, "unpack folder '$folderId'") { incoming ->
+                        unpackFolderBatch(folderId, spaceId, incoming)
+                    }
+                } else {
+                    applyBatchLegacy(client, unpackFolderBatch(folderId, spaceId, decryptedCollection(client)))
+                }
+            }
+        }
+        SnapshotCache.unpackCachedFolder(folderId, System.currentTimeMillis())
+        AppEvents.emitSnapshotStale()
+    }
+
+    /** Deletes a folder, its sub-folders and the tabs inside them. */
+    suspend fun deleteFolder(context: Context, spaceId: String, folderId: String) {
+        if (AccountStore.isDemo(context)) {
+            SnapshotCache.deleteCachedFolder(folderId, System.currentTimeMillis())
+            AppEvents.emitSnapshotStale()
+            return
+        }
+        AccountStore.withClient(context) { client ->
+            withContext(Dispatchers.IO) {
+                ensureWritable(client)
+                if (SyncSafety.safeSyncEnabled) {
+                    writePlanSafe(client, "delete folder '$folderId'") { incoming ->
+                        deleteFolderBatch(folderId, spaceId, incoming)
+                    }
+                } else {
+                    applyBatchLegacy(client, deleteFolderBatch(folderId, spaceId, decryptedCollection(client)))
+                }
+            }
+        }
+        SnapshotCache.deleteCachedFolder(folderId, System.currentTimeMillis())
+        AppEvents.emitSnapshotStale()
+    }
+
+    /** One read, one conditional POST; a 412 or partial outcome re-reads and recomputes once. */
+    private fun writePlanSafe(
+        client: SyncClient,
+        label: String,
+        plan: (List<IncomingCleartext>) -> List<JSONObject>,
+    ) {
+        var read = client.getCollectionWithMetadata(collection)
+        var incoming = decryptedFrom(client, read.records)
+        var batch = plan(incoming)
+        if (batch.isEmpty()) return
+        var outcome = client.postRecords(collection, batch, read.lastModified)
+        if (outcome is PostOutcome.PreconditionFailed || outcome is PostOutcome.PartialFailure) {
+            read = client.getCollectionWithMetadata(collection)
+            incoming = decryptedFrom(client, read.records)
+            batch = plan(incoming)
+            if (batch.isEmpty()) return
+            outcome = client.postRecords(collection, batch, read.lastModified)
+        }
+        when (outcome) {
+            is PostOutcome.Applied -> Unit
+            is PostOutcome.PreconditionFailed ->
+                throw SyncError.Conflict("$label: conditional write lost the race twice")
+            is PostOutcome.PartialFailure ->
+                throw SyncError.Conflict("$label: batch rejected (${failureSummary(outcome)})")
+        }
+    }
+
+    private fun applyBatchLegacy(client: SyncClient, batch: List<JSONObject>) {
+        for (record in batch) {
+            val id = record.getString("id")
+            if (record.optBoolean("deleted", false)) {
+                client.putTombstone(collection, id)
+            } else {
+                client.putRecord(collection = collection, id = id, obj = record)
+            }
+        }
+    }
+
+    /** The folder tombstone, the parent `children` splice, and each child's new parent. */
+    private fun unpackFolderBatch(
+        folderId: String,
+        spaceId: String,
+        incoming: List<IncomingCleartext>,
+    ): List<JSONObject> {
+        val folder = folderRecord(folderId, spaceId, incoming) ?: return emptyList()
+        val parentFolderId = ZenSpaces.optStringOrNull(folder.data, "parentFolderId")?.takeIf { it.isNotEmpty() }
+        val children = stringList(folder.data.optJSONArray("children"))
+        val batch = mutableListOf<JSONObject>()
+        batch += tombstoneRecord(folderId)
+        for (rec in incoming) {
+            if (rec.id == folderId) continue
+            if (rec.kind != "space" && rec.kind != "folder") continue
+            val recChildren = stringList(rec.data.optJSONArray("children"))
+            if (!recChildren.contains(folderId)) continue
+            val next = SpacesSyncEdits.union(SpacesSyncEdits.replacing(folderId, children, recChildren), children)
+            val data = JSONObject(rec.data.toString()).put("children", jsonArray(next))
+            batch += rewritten(rec, data)
+        }
+        for (childId in children) {
+            if (childId == folderId) continue
+            val child = incoming.firstOrNull { it.id == childId } ?: continue
+            when (child.kind) {
+                "tab" -> {
+                    val data = JSONObject(child.data.toString())
+                    data.put("folderId", parentFolderId ?: JSONObject.NULL)
+                    batch += rewritten(child, data)
+                }
+                "folder" -> {
+                    val data = JSONObject(child.data.toString())
+                    data.put("parentFolderId", parentFolderId ?: JSONObject.NULL)
+                    batch += rewritten(child, data)
+                }
+            }
+        }
+        return batch
+    }
+
+    /** Tombstones every record in the folder's subtree and drops the folder from its parent. */
+    private fun deleteFolderBatch(
+        folderId: String,
+        spaceId: String,
+        incoming: List<IncomingCleartext>,
+    ): List<JSONObject> {
+        val folder = folderRecord(folderId, spaceId, incoming) ?: return emptyList()
+        val removed = linkedSetOf(folderId)
+        val queue = ArrayDeque<String>()
+        queue.add(folderId)
+        while (queue.isNotEmpty()) {
+            val currentId = queue.removeFirst()
+            val rec = if (currentId == folderId) folder else incoming.firstOrNull { it.id == currentId } ?: continue
+            for (childId in stringList(rec.data.optJSONArray("children"))) {
+                val child = incoming.firstOrNull { it.id == childId } ?: continue
+                when (child.kind) {
+                    "folder" -> if (removed.add(childId)) queue.add(childId)
+                    "tab" -> removed.add(childId)
+                    "split" -> if (removed.add(childId)) {
+                        for (member in stringList(child.data.optJSONArray("tabs"))) removed.add(member)
+                    }
+                }
+            }
+        }
+        val batch = mutableListOf<JSONObject>()
+        for (id in removed) batch += tombstoneRecord(id)
+        for (rec in incoming) {
+            if (removed.contains(rec.id)) continue
+            if (rec.kind != "space" && rec.kind != "folder") continue
+            val children = stringList(rec.data.optJSONArray("children"))
+            if (!children.contains(folderId)) continue
+            val data = JSONObject(rec.data.toString())
+                .put("children", jsonArray(SpacesSyncEdits.removing(folderId, children)))
+            batch += rewritten(rec, data)
+        }
+        return batch
+    }
+
+    /**
      * Turns a normal (unpinned) tab into a pinned tab at its space root: sets
      * `pinned`, clears `folderId`, and moves the id out of any folder's
      * `children` into the space's. Every other field is kept. A tab that is
@@ -1625,6 +1993,30 @@ object SpacesSyncService {
 /** Pure list rewrites shared with cache tests. */
 internal object SpacesSyncEdits {
     fun removing(id: String, children: List<String>): List<String> = children.filter { it != id }
+
+    /**
+     * [id] placed at [targetIndex] among [section] without it (0..size); entries
+     * the desktop has not listed yet are appended after the section, as in [shifted].
+     */
+    fun movedTo(children: List<String>, section: List<String>, id: String, targetIndex: Int): List<String> {
+        if (!section.contains(id)) return children
+        val rest = section.filter { it != id }
+        val out = union(children, section).toMutableList()
+        out.remove(id)
+        if (rest.isEmpty()) {
+            out.add(id)
+            return out
+        }
+        val anchor = rest.getOrNull(targetIndex.coerceIn(0, rest.size))
+        if (anchor == null) {
+            val at = out.indexOf(rest.last())
+            out.add(if (at >= 0) at + 1 else out.size, id)
+        } else {
+            val at = out.indexOf(anchor)
+            out.add(if (at >= 0) at else out.size, id)
+        }
+        return out
+    }
 
     /** [id] moved just past its neighbour in [section]; entries outside the section keep their order. */
     fun shifted(children: List<String>, section: List<String>, id: String, delta: Int): List<String> {

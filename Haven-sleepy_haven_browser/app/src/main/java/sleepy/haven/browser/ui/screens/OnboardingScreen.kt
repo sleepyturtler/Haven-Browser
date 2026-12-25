@@ -1,5 +1,6 @@
 package sleepy.haven.browser.ui.screens
 
+import sleepy.haven.browser.data.SyncKind
 import sleepy.haven.browser.data.ContentBlockingSettings
 import sleepy.haven.browser.data.ContentBlocking
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -93,25 +94,34 @@ import sleepy.haven.browser.ui.theme.ZenTheme
 import sleepy.haven.browser.ui.theme.ZenPrimaryButton
 import kotlinx.coroutines.launch
 
-private const val PAGE_COUNT = 6
+private const val PAGE_COUNT = 7
 
 /**
  * The first-run onboarding: three intro pages (spaces, saving from other apps,
- * the browser), then privacy, AI and default browser choices. Skip at the top, the dots and one
+ * the browser), then sync, privacy, AI and default browser choices. Skip at the top, the dots and one
  * button at the bottom. Mirrors iOS `OnboardingView`.
  */
 @Composable
-fun OnboardingScreen(onFinish: () -> Unit) {
+fun OnboardingScreen(
+    onSyncChoice: (SyncKind, Boolean) -> Unit,
+    onFinish: () -> Unit,
+) {
     val zen = LocalZenColors.current
     val pager = rememberPagerState { PAGE_COUNT }
     val scope = rememberCoroutineScope()
     val haptic = rememberHaptic()
     var blocking by remember { mutableStateOf(ContentBlockingSettings()) }
     var sawPrivacy by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(pager.currentPage) { if (pager.currentPage >= 3) sawPrivacy = true }
+    var sync by remember { mutableStateOf(SyncSetup()) }
+    var sawSync by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(pager.currentPage) {
+        if (pager.currentPage >= 3) sawSync = true
+        if (pager.currentPage >= 4) sawPrivacy = true
+    }
     // Answering here replaces the separate question before the first page; skipping keeps it.
     val finish = {
         if (sawPrivacy) ContentBlocking.answerSetup(blocking)
+        if (sawSync) sync.choices().forEach { (kind, on) -> onSyncChoice(kind, on) }
         onFinish()
     }
     // A tick as each slide settles into place, whether swiped or stepped.
@@ -145,9 +155,10 @@ fun OnboardingScreen(onFinish: () -> Unit) {
             // it instead of being cut at the pages' top edge.
             Box(Modifier.weight(1f).fillMaxWidth()) {
             HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
-                if (page == 3) PrivacySetupPage(zen, blocking) { blocking = it }
-                if (page == 4) AiSetupPage(zen)
-                if (page == 5) BrowserSetupPage(zen)
+                if (page == 3) SyncSetupPage(zen, sync) { sync = it }
+                if (page == 4) PrivacySetupPage(zen, blocking) { blocking = it }
+                if (page == 5) AiSetupPage(zen)
+                if (page == 6) BrowserSetupPage(zen)
                 if (page < 3) Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Spacer(Modifier.height(48.dp))
                     Box(

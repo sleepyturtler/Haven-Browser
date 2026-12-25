@@ -183,7 +183,7 @@ object HavenExtensions {
         val controller = runtime?.webExtensionController ?: return
         controller.list().then<Void>(
             { list ->
-                val mine = list.orEmpty().filter { !it.isBuiltIn && it.id != HavenCore.ID }
+                val mine = list.orEmpty().filter { (!it.isBuiltIn || it.id == UBlock.ID) && it.id != HavenCore.ID }
                 handles.clear()
                 mine.forEach { handles[it.id] = it }
                 actionHandles.keys.retainAll(handles.keys)

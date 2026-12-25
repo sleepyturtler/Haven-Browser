@@ -1,5 +1,6 @@
 package sleepy.haven.browser.ui.screens
 
+import androidx.compose.material.icons.outlined.Computer
 import sleepy.haven.browser.util.rememberHaptic
 import sleepy.haven.browser.util.Haptic
 import sleepy.haven.browser.ui.theme.ZenLayout
@@ -130,6 +131,8 @@ internal fun OverviewDock(
     onNewPage: () -> Unit,
     /** Hidden when there are no desktop tabs to show: the plus stays centred. */
     showSpacesButton: Boolean = true,
+    /** No Zen spaces: the button stands for the Firefox computers. */
+    computersOnly: Boolean = false,
     syncing: Boolean = false,
     onToggleSpaces: () -> Unit,
     onPlusLongPress: () -> Unit,
@@ -172,7 +175,7 @@ internal fun OverviewDock(
     ) {
         if (showSpacesButton) {
             DockButton(
-                icon = spacesIcon,
+                icon = if (computersOnly) Icons.Outlined.Computer else spacesIcon,
                 description = stringResource(R.string.arc_spaces_button),
                 tint = zen.ink,
                 onClick = onToggleSpaces,

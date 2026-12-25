@@ -1,5 +1,6 @@
 package sleepy.haven.browser.ui.screens
 
+import sleepy.haven.browser.data.SyncKind
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -74,13 +75,42 @@ private fun SetupPage(zen: ZenColors, title: String, body: String, content: @Com
     }
 }
 
+/** Which browser the computer runs, and what of it to bring to the phone. */
+internal data class SyncSetup(
+    val zen: Boolean = true,
+    val firefox: Boolean = false,
+    val passwords: Boolean = true,
+    val history: Boolean = true,
+) {
+    fun choices(): Map<SyncKind, Boolean> = mapOf(
+        SyncKind.SPACES to zen,
+        SyncKind.TABS to firefox,
+        SyncKind.PASSWORDS to passwords,
+        SyncKind.ACTIVITY to history,
+    )
+}
+
+@Composable
+internal fun SyncSetupPage(zen: ZenColors, setup: SyncSetup, onChange: (SyncSetup) -> Unit) {
+    SetupPage(zen, "Your computer", "Which browser are you syncing from? Pick both if you use both.") {
+        ZenListGroup {
+            ZenSwitchListItem("Zen", setup.zen, { onChange(setup.copy(zen = it)) }, supportingText = "Spaces, pinned tabs and essentials")
+            ZenSwitchListItem("Firefox", setup.firefox, { onChange(setup.copy(firefox = it)) }, supportingText = "Open tabs and tab groups")
+        }
+        Text("Also sync", color = zen.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        ZenListGroup {
+            ZenSwitchListItem("Passwords", setup.passwords, { onChange(setup.copy(passwords = it)) })
+            ZenSwitchListItem("Browsing history", setup.history, { onChange(setup.copy(history = it)) })
+        }
+    }
+}
+
 @Composable
 internal fun PrivacySetupPage(zen: ZenColors, choice: ContentBlockingSettings, onChange: (ContentBlockingSettings) -> Unit) {
     SetupPage(zen, "Your privacy", "Choose what Haven blocks. You can change this in Settings.") {
         ZenListGroup {
             ZenSwitchListItem("Block ads", choice.ads, { onChange(choice.copy(ads = it)) })
             ZenSwitchListItem("Block trackers", choice.trackers, { onChange(choice.copy(trackers = it)) })
-            ZenSwitchListItem("Hide cookie banners", choice.cookieBanners, { onChange(choice.copy(cookieBanners = it)) })
         }
     }
 }

@@ -103,8 +103,16 @@ internal fun SettingsSyncBody(
                     checked = preferences.syncActivity,
                     onCheckedChange = { onSetSyncChoice(SyncKind.ACTIVITY, it) },
                 )
+                ZenSwitchListItem(
+                    headline = stringResource(R.string.settings_sync_tabs),
+                    supportingText = stringResource(R.string.settings_sync_tabs_hint),
+                    icon = Icons.Outlined.Computer,
+                    checked = preferences.syncTabs,
+                    onCheckedChange = { onSetSyncChoice(SyncKind.TABS, it) },
+                )
             }
         }
+        if (preferences.syncTabs) ComputerNames()
     }
 }
 

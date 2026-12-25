@@ -39,6 +39,8 @@ enum class SyncKind(val storageKey: String) {
     PASSWORDS("sync_passwords"),
     /** Browsing history from the account's other devices. */
     ACTIVITY("sync_activity"),
+    /** Open tabs on the account's other computers. */
+    TABS("sync_tabs"),
 }
 
 /** Whether the app is light, dark, or does what the phone does. */

@@ -22,6 +22,7 @@ class ZenCompanionApp : Application() {
         AppContextHolder.initialize(this)
         FaviconLoader.initialize(this)
         ContentBlocking.start(this)
+        sleepy.haven.browser.data.AppCache.tidy(this)
         SitePermissions.start(this)
         BrowserHistory.start(this)
         PinnedPages.start(this)

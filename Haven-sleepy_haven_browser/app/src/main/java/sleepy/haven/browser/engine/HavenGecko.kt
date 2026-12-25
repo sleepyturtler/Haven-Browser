@@ -39,6 +39,7 @@ object HavenGecko {
         // Haven's own extension, and the delegates that let the user add others.
         HavenCore.install(runtime)
         HavenExtensions.bind(runtime, app)
+        sleepy.haven.browser.engine.ext.UBlock.install(runtime)
         // The content-blocking switches in Settings drive Gecko's own blocking.
         GeckoBlocking.bind(runtime)
         // HTTPS-only, DNS over HTTPS, cookies, autoplay and WebRTC, from the privacy settings.

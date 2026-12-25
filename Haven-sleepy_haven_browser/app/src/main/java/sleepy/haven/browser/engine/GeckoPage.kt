@@ -43,6 +43,8 @@ class GeckoPage(
         /** A long press on a link or an image: [link] and [image] are the addresses under the finger. */
         open fun onLongPress(page: GeckoPage, link: String?, image: String?) {}
         open fun onDownload(page: GeckoPage, response: WebResponse) {}
+        /** The page called window.close(). */
+        open fun onCloseRequest(page: GeckoPage) {}
         /** A popup or `target=_blank` link. Return the page for it, or null to refuse. */
         open fun onNewPage(page: GeckoPage, uri: String): GeckoPage? = null
         open fun onFullScreen(page: GeckoPage, fullScreen: Boolean) {}
@@ -65,6 +67,8 @@ class GeckoPage(
     val session: GeckoSession = GeckoSession(
         GeckoSessionSettings.Builder()
             .usePrivateMode(isPrivate)
+            // Off by default in GeckoView: without it the blocking categories do nothing.
+            .useTrackingProtection(true)
             .contextId(contextId)
             .build(),
     )
@@ -133,6 +137,7 @@ class GeckoPage(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest,
             ): GeckoResult<AllowOrDeny>? {
+                session.settings.useTrackingProtection = blockingWanted(request.uri)
                 val allowed = listener.onLoadRequest(
                     this@GeckoPage, request.uri, request.isRedirect, request.hasUserGesture,
                 )
@@ -179,6 +184,10 @@ class GeckoPage(
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 this@GeckoPage.title = title.orEmpty()
                 listener.onTitle(this@GeckoPage, title.orEmpty())
+            }
+
+            override fun onCloseRequest(session: GeckoSession) {
+                listener.onCloseRequest(this@GeckoPage)
             }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
@@ -449,4 +458,13 @@ class GeckoPage(
     fun close() {
         if (session.isOpen) session.close()
     }
+}
+
+/** False on a site where the reader switched ad or tracker blocking off. */
+private fun blockingWanted(url: String): Boolean {
+    val host = android.net.Uri.parse(url).host ?: return true
+    val off = sleepy.haven.browser.data.ContentBlocking.settings.value.offForSites
+    val site = sleepy.haven.browser.data.blockingSiteKey(host)
+    return listOf(sleepy.haven.browser.data.BlockCategory.ADS, sleepy.haven.browser.data.BlockCategory.TRACKERS)
+        .none { site in off[it].orEmpty() }
 }

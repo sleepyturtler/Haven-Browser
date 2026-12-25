@@ -36,8 +36,8 @@ android {
         versionCode = 17
         versionName = "0.1.4"
         // Shown at the bottom of Settings. Change both with every build handed over.
-        buildConfigField("int", "BUILD_NUMBER", "55")
-        buildConfigField("String", "BUILD_DATE", "\"2026-12-24\"")
+        buildConfigField("int", "BUILD_NUMBER", "70")
+        buildConfigField("String", "BUILD_DATE", "\"2026-12-25\"")
         vectorDrawables { useSupportLibrary = true }
         // GeckoView ships a large native library per ABI: build only the ones listed.
         ndk { abiFilters += geckoViewAbis }
@@ -79,6 +79,9 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    androidResources {
+        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
     }
     buildFeatures {
         compose = true

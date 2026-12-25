@@ -140,6 +140,8 @@ internal fun SettingsExtensionsBody() {
                             onClick = { HavenExtensions.click(extension.id) },
                         )
                     }
+                    // uBlock Origin ships with Haven: it can be switched off, not removed.
+                    if (extension.id != sleepy.haven.browser.engine.ext.UBlock.ID) {
                     ZenListItem(
                         headline = stringResource(R.string.settings_extensions_remove),
                         onClick = { removing = extension },
@@ -152,6 +154,7 @@ internal fun SettingsExtensionsBody() {
                             )
                         },
                     )
+                    }
                 }
             }
         }

@@ -83,16 +83,16 @@ fun ZenSpaceGradientBackground(
             }
         }
 
-        // 4. Paper noise texture (present on all spaces). Zen's grain is about
-        // seven times stronger than the soft default, and follows the theme's
-        // texture from none to heavy.
-        val texture = activeTexture.coerceIn(0.0, 1.0)
-        // matchZen follows the desktop slider exactly: none at 0, heavy at 1.
-        val grain = if (matchZen) texture * 0.5 else 0.022 + texture * 0.04
+        // 4. Texture. The desktop tabs draw Zen's own, as picked for the space;
+        // the other screens keep Haven's soft paper grain.
+        val texture = activeTexture.coerceIn(0.0, 1.0).toFloat()
         Box(
             Modifier
                 .fillMaxSize()
-                .zenNoise(grain.toFloat(), desktop = matchZen),
+                .then(
+                    if (matchZen) Modifier.zenTexture(theme?.textureType, texture)
+                    else Modifier.zenNoise(0.022f + texture * 0.04f),
+                ),
         )
     }
 }

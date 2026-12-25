@@ -129,6 +129,23 @@ class FxAClient(
         )
     }
 
+    /** Every device signed in to the account. */
+    suspend fun devices(sessionToken: String): org.json.JSONArray {
+        val url = URL("$authBase/account/devices")
+        return hawkAny(url, "GET", FxACrypto.unhex(sessionToken), "sessionToken", null) as? org.json.JSONArray
+            ?: org.json.JSONArray()
+    }
+
+    suspend fun invokeCommand(sessionToken: String, target: String, command: String, payload: JSONObject) {
+        hawkJSON(
+            url = URL("$authBase/account/devices/invoke_command"),
+            method = "POST",
+            token = FxACrypto.unhex(sessionToken),
+            tokenType = "sessionToken",
+            json = JSONObject().put("target", target).put("command", command).put("payload", payload),
+        )
+    }
+
     private suspend fun hawkJSON(
         url: URL,
         method: String,

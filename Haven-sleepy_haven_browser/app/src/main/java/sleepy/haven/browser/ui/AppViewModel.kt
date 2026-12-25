@@ -128,6 +128,11 @@ interface BrowserRepository {
     suspend fun moveTab(id: String, spaceId: String, folderId: String?)
     suspend fun pinTab(id: String, spaceId: String)
     suspend fun reorderTab(spaceId: String, id: String, section: List<String>, delta: Int) = Unit
+    suspend fun reorderTabTo(spaceId: String, id: String, section: List<String>, targetIndex: Int) = Unit
+    suspend fun createFolder(spaceId: String, folderId: String, tabId: String, name: String) = Unit
+    suspend fun renameFolder(spaceId: String, folderId: String, name: String) = Unit
+    suspend fun unpackFolder(spaceId: String, folderId: String) = Unit
+    suspend fun deleteFolder(spaceId: String, folderId: String) = Unit
     fun isDemo(): Boolean
     suspend fun loadCachedPasswords() = Unit
     suspend fun refreshPasswords() = Unit
@@ -179,6 +184,31 @@ internal class AndroidBrowserRepository(private val context: Context) : BrowserR
             SpacesSyncService.reorderTab(context, spaceId, id, section, delta)
         }
 
+    override suspend fun reorderTabTo(spaceId: String, id: String, section: List<String>, targetIndex: Int) =
+        withContext(Dispatchers.IO) {
+            SpacesSyncService.reorderTabTo(context, spaceId, id, section, targetIndex)
+        }
+
+    override suspend fun createFolder(spaceId: String, folderId: String, tabId: String, name: String) =
+        withContext(Dispatchers.IO) {
+            SpacesSyncService.createFolder(context, spaceId, folderId, tabId, name)
+        }
+
+    override suspend fun renameFolder(spaceId: String, folderId: String, name: String) =
+        withContext(Dispatchers.IO) {
+            SpacesSyncService.renameFolder(context, spaceId, folderId, name)
+        }
+
+    override suspend fun unpackFolder(spaceId: String, folderId: String) =
+        withContext(Dispatchers.IO) {
+            SpacesSyncService.unpackFolder(context, spaceId, folderId)
+        }
+
+    override suspend fun deleteFolder(spaceId: String, folderId: String) =
+        withContext(Dispatchers.IO) {
+            SpacesSyncService.deleteFolder(context, spaceId, folderId)
+        }
+
     override suspend fun pinTab(id: String, spaceId: String) = withContext(Dispatchers.IO) {
         SpacesSyncService.pinTab(context, id, spaceId)
     }
@@ -216,6 +246,7 @@ data class PreferencesState(
     val syncSpaces: Boolean = true,
     val syncPasswords: Boolean = true,
     val syncActivity: Boolean = true,
+    val syncTabs: Boolean = true,
     /** When the account last synced (epoch ms); null before the first sync. */
     val lastSyncedAt: Long? = null,
 )
@@ -268,6 +299,7 @@ internal class AndroidPreferencesRepository(private val context: Context) : Pref
         syncSpaces = BrowserSettings.getSyncChoice(context, SyncKind.SPACES),
         syncPasswords = BrowserSettings.getSyncChoice(context, SyncKind.PASSWORDS),
         syncActivity = BrowserSettings.getSyncChoice(context, SyncKind.ACTIVITY),
+        syncTabs = BrowserSettings.getSyncChoice(context, SyncKind.TABS),
         lastSyncedAt = BrowserSettings.getLastSyncedAt(context),
     )
 
@@ -981,6 +1013,7 @@ class AppViewModel(
             SyncKind.SPACES -> _preferences.value.copy(syncSpaces = enabled)
             SyncKind.PASSWORDS -> _preferences.value.copy(syncPasswords = enabled)
             SyncKind.ACTIVITY -> _preferences.value.copy(syncActivity = enabled)
+            SyncKind.TABS -> _preferences.value.copy(syncTabs = enabled)
         }
         if (enabled) {
             reload()
@@ -992,7 +1025,7 @@ class AppViewModel(
                 activityJob?.cancel()
                 _activity.value = ActivityState()
             }
-            SyncKind.SPACES -> Unit
+            SyncKind.SPACES, SyncKind.TABS -> Unit
         }
     }
 
@@ -1157,6 +1190,122 @@ class AppViewModel(
                 .onFailure {
                     if (it is CancellationException) throw it
                     android.util.Log.e("SpacesSync", "reorder failed: $it")
+                    reload()
+                }
+        }
+    }
+
+    /** A dragged tab landed at [targetIndex] inside [section]: move it there at once. */
+    fun reorderTabTo(spaceId: String, id: String, section: List<String>, targetIndex: Int) {
+        _browser.value = _browser.value.copy(
+            snapshot = SpacesSyncCacheOps.reorderTab(
+                _browser.value.snapshot,
+                spaceId,
+                id,
+                section,
+                targetIndex,
+                System.currentTimeMillis(),
+            ),
+        )
+        viewModelScope.launch {
+            runCatching { browserRepository.reorderTabTo(spaceId, id, section, targetIndex) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    android.util.Log.e("SpacesSync", "reorder failed: $it")
+                    reload()
+                }
+        }
+    }
+
+    /** Makes a folder at the space root around [tabId], shown at once. */
+    fun createFolder(spaceId: String, tabId: String, name: String) {
+        val folderName = name.trim()
+        val current = _browser.value.snapshot
+        val tab = current.space(spaceId)?.pinned
+            ?.firstOrNull { it is ZenSpaces.ZenItem.Tab && it.tab.id == tabId }
+            ?.let { (it as ZenSpaces.ZenItem.Tab).tab }
+        if (tab == null) return
+        val folderId = ZenSpaces.newTabRecordId()
+        _browser.value = _browser.value.copy(
+            snapshot = SpacesSyncCacheOps.createFolder(
+                current,
+                spaceId,
+                ZenSpaces.ZenFolder(
+                    id = folderId,
+                    name = folderName,
+                    icon = null,
+                    tabs = listOf(tab),
+                    order = listOf(tabId),
+                ),
+                tabId,
+                System.currentTimeMillis(),
+            ),
+        )
+        viewModelScope.launch {
+            runCatching { browserRepository.createFolder(spaceId, folderId, tabId, folderName) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    android.util.Log.e("SpacesSync", "new folder failed: $it")
+                    reload()
+                }
+        }
+    }
+
+    /** Renames a folder at once, then writes it. */
+    fun renameFolder(spaceId: String, folderId: String, name: String) {
+        val folderName = name.trim()
+        if (folderName.isEmpty()) return
+        _browser.value = _browser.value.copy(
+            snapshot = SpacesSyncCacheOps.renameFolder(
+                _browser.value.snapshot,
+                folderId,
+                folderName,
+                System.currentTimeMillis(),
+            ),
+        )
+        viewModelScope.launch {
+            runCatching { browserRepository.renameFolder(spaceId, folderId, folderName) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    android.util.Log.e("SpacesSync", "rename folder failed: $it")
+                    reload()
+                }
+        }
+    }
+
+    /** Unpacks a folder at once: its tabs and sub-folders move to the parent level. */
+    fun unpackFolder(spaceId: String, folderId: String) {
+        _browser.value = _browser.value.copy(
+            snapshot = SpacesSyncCacheOps.unpackFolder(
+                _browser.value.snapshot,
+                folderId,
+                System.currentTimeMillis(),
+            ),
+        )
+        viewModelScope.launch {
+            runCatching { browserRepository.unpackFolder(spaceId, folderId) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    android.util.Log.e("SpacesSync", "unpack folder failed: $it")
+                    reload()
+                }
+        }
+    }
+
+    /** Deletes a folder with its tabs at once. */
+    fun deleteFolder(spaceId: String, folderId: String) {
+        _browser.value = _browser.value.copy(
+            snapshot = SpacesSyncCacheOps.deleteFolder(
+                _browser.value.snapshot,
+                folderId,
+                System.currentTimeMillis(),
+            ),
+        )
+        viewModelScope.launch {
+            runCatching { browserRepository.deleteFolder(spaceId, folderId) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    android.util.Log.e("SpacesSync", "delete folder failed: $it")
                     reload()
                 }
         }

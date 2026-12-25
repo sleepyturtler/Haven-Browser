@@ -156,6 +156,42 @@ object SnapshotCache {
         cache(SpacesSyncCacheOps.pinTab(current, tabId, spaceId, fetchedAtMillis))
     }
 
+    fun reorderCachedTab(
+        tabId: String,
+        section: List<String>,
+        targetIndex: Int,
+        spaceId: String,
+        fetchedAtMillis: Long,
+    ) {
+        val current = cachedSnapshotShared ?: return
+        cache(SpacesSyncCacheOps.reorderTab(current, spaceId, tabId, section, targetIndex, fetchedAtMillis))
+    }
+
+    fun createCachedFolder(
+        spaceId: String,
+        folder: ZenSpaces.ZenFolder,
+        tabId: String,
+        fetchedAtMillis: Long,
+    ) {
+        val current = cachedSnapshotShared ?: return
+        cache(SpacesSyncCacheOps.createFolder(current, spaceId, folder, tabId, fetchedAtMillis))
+    }
+
+    fun renameCachedFolder(folderId: String, name: String, fetchedAtMillis: Long) {
+        val current = cachedSnapshotShared ?: return
+        cache(SpacesSyncCacheOps.renameFolder(current, folderId, name, fetchedAtMillis))
+    }
+
+    fun unpackCachedFolder(folderId: String, fetchedAtMillis: Long) {
+        val current = cachedSnapshotShared ?: return
+        cache(SpacesSyncCacheOps.unpackFolder(current, folderId, fetchedAtMillis))
+    }
+
+    fun deleteCachedFolder(folderId: String, fetchedAtMillis: Long) {
+        val current = cachedSnapshotShared ?: return
+        cache(SpacesSyncCacheOps.deleteFolder(current, folderId, fetchedAtMillis))
+    }
+
     fun expandCachedSplit(splitId: String, fetchedAtMillis: Long) {
         val current = cachedSnapshotShared ?: return
         cache(SpacesSyncCacheOps.expandSplit(current, splitId, fetchedAtMillis))
@@ -430,6 +466,270 @@ internal object SpacesSyncCacheOps {
             )
         }
         if (!changed) return snapshot
+        return snapshot.copy(spaces = spaces, fetchedAtMillis = fetchedAtMillis)
+    }
+
+    /**
+     * Local cache after dragging a top-level tab to [targetIndex] inside
+     * [section] (the sibling ids without the moved one): the item leaves its
+     * bucket and lands where the drop shows it. Same pure edit as the write.
+     */
+    fun reorderTab(
+        snapshot: ZenSpaces.ZenSnapshot,
+        spaceId: String,
+        id: String,
+        section: List<String>,
+        targetIndex: Int,
+        fetchedAtMillis: Long,
+    ): ZenSpaces.ZenSnapshot {
+        if (!section.contains(id)) return snapshot
+        val rest = section.filter { it != id }
+        fun reorder(items: List<ZenSpaces.ZenItem>): List<ZenSpaces.ZenItem> {
+            if (items.none { it.id == id }) return items
+            val out = items.toMutableList()
+            val item = out.first { it.id == id }
+            out.removeAll { it.id == id }
+            if (rest.isEmpty()) {
+                out.add(item)
+                return out
+            }
+            val anchorId = rest.getOrNull(targetIndex.coerceIn(0, rest.size))
+            if (anchorId == null) {
+                val at = out.indexOfFirst { it.id == rest.last() }
+                out.add(if (at >= 0) at + 1 else out.size, item)
+            } else {
+                val at = out.indexOfFirst { it.id == anchorId }
+                out.add(if (at >= 0) at else out.size, item)
+            }
+            return out
+        }
+        var changed = false
+        val spaces = snapshot.spaces.map { space ->
+            if (space.id != spaceId) return@map space
+            val pinned = reorder(space.pinned)
+            val tabs = reorder(space.tabs)
+            if (pinned === space.pinned && tabs === space.tabs) {
+                space
+            } else {
+                changed = true
+                space.copy(pinned = pinned, tabs = tabs)
+            }
+        }
+        if (!changed) return snapshot
+        return snapshot.copy(spaces = spaces, fetchedAtMillis = fetchedAtMillis)
+    }
+
+    /**
+     * Local cache after making a folder at the space root around [tabId]: the
+     * tab row becomes the folder row, in the same place.
+     */
+    fun createFolder(
+        snapshot: ZenSpaces.ZenSnapshot,
+        spaceId: String,
+        folder: ZenSpaces.ZenFolder,
+        tabId: String,
+        fetchedAtMillis: Long,
+    ): ZenSpaces.ZenSnapshot {
+        val folderItem = ZenSpaces.ZenItem.Folder(folder.copy(order = listOf(tabId)))
+        var changed = false
+        val spaces = snapshot.spaces.map { space ->
+            if (space.id != spaceId) return@map space
+            val pinned = space.pinned.toMutableList()
+            val index = pinned.indexOfFirst { it is ZenSpaces.ZenItem.Tab && it.tab.id == tabId }
+            if (index >= 0) pinned[index] = folderItem else pinned.add(folderItem)
+            changed = true
+            space.copy(pinned = pinned)
+        }
+        if (!changed) return snapshot
+        return snapshot.copy(spaces = spaces, fetchedAtMillis = fetchedAtMillis)
+    }
+
+    /** Local cache after renaming a folder at any depth. */
+    fun renameFolder(
+        snapshot: ZenSpaces.ZenSnapshot,
+        folderId: String,
+        name: String,
+        fetchedAtMillis: Long,
+    ): ZenSpaces.ZenSnapshot {
+        var changed = false
+        fun renameOne(folder: ZenSpaces.ZenFolder): ZenSpaces.ZenFolder {
+            if (folder.id == folderId) {
+                changed = true
+                return folder.copy(name = name)
+            }
+            val subs = folder.subfolders ?: return folder
+            var subsChanged = false
+            val newSubs = subs.map { sub ->
+                val renamed = renameOne(sub)
+                if (renamed !== sub) subsChanged = true
+                renamed
+            }
+            return if (subsChanged) folder.copy(subfolders = newSubs) else folder
+        }
+        fun renameItems(items: List<ZenSpaces.ZenItem>): List<ZenSpaces.ZenItem> = items.map { item ->
+            if (item is ZenSpaces.ZenItem.Folder) {
+                val renamed = renameOne(item.folder)
+                if (renamed !== item.folder) ZenSpaces.ZenItem.Folder(renamed) else item
+            } else {
+                item
+            }
+        }
+        val spaces = snapshot.spaces.map { space ->
+            val pinned = renameItems(space.pinned)
+            val tabs = renameItems(space.tabs)
+            if (pinned === space.pinned && tabs === space.tabs) space else space.copy(pinned = pinned, tabs = tabs)
+        }
+        if (!changed) return snapshot
+        return snapshot.copy(spaces = spaces, fetchedAtMillis = fetchedAtMillis)
+    }
+
+    /** Contents of a folder as side-by-side items, in Zen's `order`. */
+    private fun folderContentsItems(folder: ZenSpaces.ZenFolder): List<ZenSpaces.ZenItem> {
+        val tabs = folder.tabs.associateBy { it.id }
+        val subs = folder.subfolders.orEmpty().associateBy { it.id }
+        val out = mutableListOf<ZenSpaces.ZenItem>()
+        val seen = hashSetOf<String>()
+        for (id in folder.order) {
+            if (!seen.add(id)) continue
+            tabs[id]?.let { out.add(ZenSpaces.ZenItem.Tab(it)) }
+            subs[id]?.let { out.add(ZenSpaces.ZenItem.Folder(it)) }
+        }
+        folder.subfolders.orEmpty().forEach { if (seen.add(it.id)) out.add(ZenSpaces.ZenItem.Folder(it)) }
+        folder.tabs.forEach { if (seen.add(it.id)) out.add(ZenSpaces.ZenItem.Tab(it)) }
+        return out
+    }
+
+    /** Moves a nested folder's contents into its parent folder, in place. */
+    private fun unpackSubfolders(
+        parent: ZenSpaces.ZenFolder,
+        folderId: String,
+        matched: BooleanArray,
+    ): ZenSpaces.ZenFolder {
+        val subs = parent.subfolders ?: return parent
+        var changed = false
+        val newTabs = parent.tabs.toMutableList()
+        val newSubs = mutableListOf<ZenSpaces.ZenFolder>()
+        val order = parent.order.toMutableList()
+        for (sub in subs) {
+            if (sub.id == folderId) {
+                matched[0] = true
+                changed = true
+                val nestedTabs = sub.tabs.associateBy { it.id }
+                val nestedSubs = sub.subfolders.orEmpty().associateBy { it.id }
+                val children = if (sub.order.isNotEmpty()) {
+                    sub.order
+                } else {
+                    sub.subfolders.orEmpty().map { it.id } + sub.tabs.map { it.id }
+                }
+                for (id in children) {
+                    nestedTabs[id]?.let { newTabs.add(it) }
+                    nestedSubs[id]?.let { newSubs.add(it) }
+                }
+                sub.tabs.forEach { if (it.id !in children) newTabs.add(it) }
+                sub.subfolders.orEmpty().forEach { if (it.id !in children) newSubs.add(it) }
+                val at = order.indexOf(sub.id)
+                if (at >= 0) {
+                    order.removeAt(at)
+                    order.addAll(at, children)
+                } else {
+                    order.addAll(children)
+                }
+            } else {
+                val updated = unpackSubfolders(sub, folderId, matched)
+                if (updated !== sub) changed = true
+                newSubs.add(updated)
+            }
+        }
+        if (!changed) return parent
+        return parent.copy(tabs = newTabs, subfolders = newSubs, order = order)
+    }
+
+    /** Local cache after unpacking a folder: its contents take its place at the parent level. */
+    fun unpackFolder(
+        snapshot: ZenSpaces.ZenSnapshot,
+        folderId: String,
+        fetchedAtMillis: Long,
+    ): ZenSpaces.ZenSnapshot {
+        val matched = booleanArrayOf(false)
+        fun unpackItems(items: List<ZenSpaces.ZenItem>): List<ZenSpaces.ZenItem> = items.flatMap { item ->
+            when (item) {
+                is ZenSpaces.ZenItem.Folder -> {
+                    val folder = item.folder
+                    if (folder.id == folderId) {
+                        matched[0] = true
+                        folderContentsItems(folder)
+                    } else if (folder.subfolders != null) {
+                        val updated = unpackSubfolders(folder, folderId, matched)
+                        if (updated !== folder) listOf(ZenSpaces.ZenItem.Folder(updated)) else listOf(item)
+                    } else {
+                        listOf(item)
+                    }
+                }
+                else -> listOf(item)
+            }
+        }
+        val spaces = snapshot.spaces.map { space ->
+            val pinned = unpackItems(space.pinned)
+            val tabs = unpackItems(space.tabs)
+            if (pinned == space.pinned && tabs == space.tabs) space else space.copy(pinned = pinned, tabs = tabs)
+        }
+        if (!matched[0]) return snapshot
+        return snapshot.copy(spaces = spaces, fetchedAtMillis = fetchedAtMillis)
+    }
+
+    /** Removes a folder at any depth; null means the folder itself was removed. */
+    private fun removeFolderDeep(
+        folder: ZenSpaces.ZenFolder,
+        folderId: String,
+        matched: BooleanArray,
+    ): ZenSpaces.ZenFolder? {
+        if (folder.id == folderId) {
+            matched[0] = true
+            return null
+        }
+        val subs = folder.subfolders ?: return folder
+        var changed = false
+        val out = mutableListOf<ZenSpaces.ZenFolder>()
+        for (sub in subs) {
+            val next = removeFolderDeep(sub, folderId, matched)
+            if (next == null) {
+                changed = true
+            } else {
+                out.add(next)
+                if (next !== sub) changed = true
+            }
+        }
+        if (!changed) return folder
+        val tabIds = folder.tabs.map { it.id }.toSet()
+        val kept = out.map { it.id }.toSet()
+        return folder.copy(
+            subfolders = out,
+            order = folder.order.filter { it in tabIds || it in kept },
+        )
+    }
+
+    /** Local cache after deleting a folder and the tabs inside it. */
+    fun deleteFolder(
+        snapshot: ZenSpaces.ZenSnapshot,
+        folderId: String,
+        fetchedAtMillis: Long,
+    ): ZenSpaces.ZenSnapshot {
+        val matched = booleanArrayOf(false)
+        fun deleteItems(items: List<ZenSpaces.ZenItem>): List<ZenSpaces.ZenItem> = items.flatMap { item ->
+            when (item) {
+                is ZenSpaces.ZenItem.Folder -> {
+                    val kept = removeFolderDeep(item.folder, folderId, matched)
+                    if (kept == null) emptyList() else listOf(ZenSpaces.ZenItem.Folder(kept))
+                }
+                else -> listOf(item)
+            }
+        }
+        val spaces = snapshot.spaces.map { space ->
+            val pinned = deleteItems(space.pinned)
+            val tabs = deleteItems(space.tabs)
+            if (pinned == space.pinned && tabs == space.tabs) space else space.copy(pinned = pinned, tabs = tabs)
+        }
+        if (!matched[0]) return snapshot
         return snapshot.copy(spaces = spaces, fetchedAtMillis = fetchedAtMillis)
     }
 

@@ -1,5 +1,11 @@
 package sleepy.haven.browser.ui.screens
 
+import androidx.compose.runtime.mutableStateListOf
+import sleepy.haven.browser.data.SyncKind
+import sleepy.haven.browser.data.BrowserSettings
+import sleepy.haven.browser.sync.SendTabService
+import sleepy.haven.browser.sync.DeviceTabsService
+import sleepy.haven.browser.data.DeviceNames
 import sleepy.haven.browser.ui.browser.PrivateGuard
 import sleepy.haven.browser.ui.theme.PaperDark
 import sleepy.haven.browser.ui.theme.PrivateInk
@@ -192,6 +198,58 @@ fun MiniBrowserScreen(
     }
     /** A card pulled down, waiting for a chip to say where it goes. */
     var sendingCardId by remember { mutableStateOf<String?>(null) }
+    var computersVisible by remember { mutableStateOf(false) }
+    // Firefox computers that can be sent a tab; refreshed each time the tabs view opens.
+    var targets by remember { mutableStateOf(emptyList<SendTabService.Target>()) }
+    LaunchedEffect(showOverview, desktopTabsAvailable, DeviceNames.revision) {
+        if (!showOverview) return@LaunchedEffect
+        targets = if (!desktopTabsAvailable || !BrowserSettings.getSyncChoice(context, SyncKind.TABS)) {
+            emptyList()
+        } else {
+            try {
+                SendTabService.targets(context)
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("SendTab", "devices failed: $e")
+                targets
+            }
+        }
+    }
+    // Names and removals are read here, so a change in settings shows without a new fetch.
+    DeviceNames.revision
+    val computers = targets
+        .filterNot { DeviceNames.isHidden(context, it.id) }
+        .map { it.copy(name = DeviceNames.get(context, it.id) ?: it.originalName) }
+    val computerChips = computers.map {
+        ZenSpaces.ZenSpace(id = "pc:${it.id}", name = it.name, icon = "💻", containerGuid = null, theme = null, pinned = emptyList())
+    }
+    val soloTarget = computerChips.singleOrNull()?.takeIf { allSpaces.isEmpty() }
+    val chips = if (soloTarget != null) emptyList() else allSpaces + computerChips
+    val sendScope = rememberCoroutineScope()
+    // Hidden while sending, not closed: a failed or interrupted send leaves the tab here.
+    val pendingSends = remember { mutableStateListOf<String>() }
+    fun sendToComputer(page: OpenPage, chipId: String) {
+        val target = computers.firstOrNull { "pc:${it.id}" == chipId } ?: return
+        if (page.id in pendingSends) return
+        pendingSends.add(page.id)
+        val title = page.title.orEmpty()
+        val url = page.url
+        sendScope.launch {
+            val message = try {
+                SendTabService.send(context, target, title, url)
+                pages.close(page.id)
+                "Sent to ${target.name}"
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("SendTab", "send failed: $e")
+                "Couldn't send to ${target.name}"
+            }
+            pendingSends.remove(page.id)
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     // Opening the desktop tabs asks the account for the latest ones, quietly.
     LaunchedEffect(chipsExpanded, desktopTabsAvailable) {
         if (chipsExpanded && desktopTabsAvailable) {
@@ -219,6 +277,8 @@ fun MiniBrowserScreen(
     }
     /** The space whose desktop tabs are up. */
     var panelSpaceId by remember { mutableStateOf<String?>(null) }
+    /** Set when the panel was opened from a computer's chip. */
+    var panelComputer by remember { mutableStateOf<DeviceTabsService.Computer?>(null) }
     /** The browser's own history is up. It belongs to the browser, not to a
      *  page: the overview opened from home has no page behind it. */
     var historyVisible by rememberSaveable { mutableStateOf(false) }
@@ -1000,7 +1060,15 @@ fun MiniBrowserScreen(
                         onShare = { page -> shareUrl(context, page.url, page.title) },
                         showPrivate = incognito,
                         siteThemeColor = activeSiteColor,
-                        canSend = signedIn && allSpaces.isNotEmpty(),
+                        canSend = signedIn && (allSpaces.isNotEmpty() || computers.isNotEmpty()),
+                        dropSpaces = chips,
+                        soloTarget = soloTarget,
+                        sendingAway = pendingSends.toSet(),
+                        onSendComputer = { page, chipId ->
+                            sendToComputer(page, chipId)
+                            sendingCardId = null
+                            chipsExpanded = false
+                        },
                         onSendRequest = { page ->
                             sendingCardId = page.id
                             chipsExpanded = true
@@ -1102,7 +1170,7 @@ fun MiniBrowserScreen(
                 )
             }
             if (!newTabPageVisible) TabsTopBar(
-                spaces = allSpaces,
+                spaces = chips,
                 selectedSpaceId = currentSpace.id,
                 chipsExpanded = chipsExpanded,
                 sending = sendingCardId != null,
@@ -1112,7 +1180,21 @@ fun MiniBrowserScreen(
                 },
                 onChip = { space ->
                     val waiting = sendingCardId?.let(pages.store::page)
-                    if (waiting != null) {
+                    if (space.id.startsWith("pc:")) {
+                        if (waiting != null) {
+                            sendPageToSpace[0]?.invoke(waiting, space) ?: sendToComputer(waiting, space.id)
+                        } else if (allSpaces.isEmpty()) {
+                            computersVisible = true
+                        } else {
+                            // The same panel as a space, so Zen is one switch away.
+                            panelComputer = DeviceTabsService.Computer(
+                                space.id.removePrefix("pc:"), space.name, emptyList(), emptyMap(),
+                            )
+                            panelSpaceId = allSpaces.firstOrNull { it.id == currentSpace.id }?.id ?: allSpaces.first().id
+                        }
+                        sendingCardId = null
+                        chipsExpanded = false
+                    } else if (waiting != null) {
                         sendPageToSpace[0]?.invoke(waiting, space)
                             ?: sendPage(waiting, PinDestination.of(space))
                         sendingCardId = null
@@ -1121,6 +1203,7 @@ fun MiniBrowserScreen(
                         val index = allSpaces.indexOfFirst { it.id == space.id }
                         if (index >= 0) spaceActions.onSelectSpace(index)
                         chipsExpanded = false
+                        panelComputer = null
                         panelSpaceId = space.id
                     }
                 },
@@ -1147,9 +1230,14 @@ fun MiniBrowserScreen(
                     )
                     .graphicsLayer { alpha = dockAlpha },
                 showSpacesButton = desktopTabsAvailable,
+                computersOnly = allSpaces.isEmpty() && computers.isNotEmpty(),
                 onToggleSpaces = {
                     if (newTabPageVisible) closeNewTabPage()
-                    if (allSpaces.isEmpty()) {
+                    if (allSpaces.isEmpty() &&
+                        sleepy.haven.browser.data.BrowserSettings.getSyncChoice(context, sleepy.haven.browser.data.SyncKind.TABS)
+                    ) {
+                        computersVisible = true
+                    } else if (allSpaces.isEmpty()) {
                         onOpenSettings()
                     } else {
                         chipsExpanded = !chipsExpanded
@@ -1245,6 +1333,17 @@ fun MiniBrowserScreen(
                 openDesktopTab(url, title)
             },
             onDismiss = { panelSpaceId = null },
+            startComputer = panelComputer,
+        )
+    }
+
+    if (computersVisible) {
+        ComputersSheet(
+            onOpenUrl = { url, title ->
+                computersVisible = false
+                openDesktopTab(url, title)
+            },
+            onDismiss = { computersVisible = false },
         )
     }
 
