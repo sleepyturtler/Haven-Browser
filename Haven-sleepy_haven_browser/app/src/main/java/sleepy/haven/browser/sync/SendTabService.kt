@@ -13,6 +13,22 @@ import sleepy.haven.browser.data.DeviceNames
 object SendTabService {
     private const val OPEN_URI = "https://identity.mozilla.com/cmd/open-uri"
 
+    private const val CLOSE_URI = "https://identity.mozilla.com/cmd/close-uri/v1"
+
+    /** The computer's key for Firefox's "close tab" command, or null when it doesn't take it. */
+    suspend fun closeKeys(context: Context, deviceId: String): String? = withContext(Dispatchers.IO) {
+        val account = AccountStore.load(context)
+        if (account == null || account.isDemo) return@withContext null
+        val devices = FxAClient(transport = AccountStore.authTransport).devices(account.sessionTokenHex)
+        (0 until devices.length()).mapNotNull { devices.optJSONObject(it) }
+            .firstOrNull { it.optString("id") == deviceId }
+            ?.optJSONObject("availableCommands")?.optString(CLOSE_URI)?.takeIf { it.isNotEmpty() }
+    }
+
+    /** Asks the computer to close every tab at [url]. */
+    suspend fun close(context: Context, deviceId: String, keys: String, url: String) =
+        invoke(context, deviceId, CLOSE_URI, keys, JSONObject().put("urls", JSONArray().put(url)))
+
     /** [keys] is the computer's public key bundle, itself encrypted with the account's sync key. */
     data class Target(val id: String, val name: String, val originalName: String, val keys: String)
 
@@ -38,15 +54,22 @@ object SendTabService {
         }
     }
 
-    suspend fun send(context: Context, target: Target, title: String, url: String) = withContext(Dispatchers.IO) {
+    suspend fun send(context: Context, target: Target, title: String, url: String) {
+        val entry = JSONObject().put("title", title).put("url", url)
+        invoke(context, target.id, OPEN_URI, target.keys, JSONObject().put("entries", JSONArray().put(entry)))
+    }
+
+    private suspend fun invoke(
+        context: Context,
+        deviceId: String,
+        command: String,
+        deviceKeys: String,
+        message: JSONObject,
+    ) = withContext(Dispatchers.IO) {
         val account = AccountStore.load(context) ?: error("Signed out")
         val syncKey = SyncCrypto.syncKeyBundle(FxACrypto.unhex(account.kBHex))
-        val keys = JSONObject(String(SyncCrypto.decryptBSO(target.keys, syncKey), Charsets.UTF_8))
+        val keys = JSONObject(String(SyncCrypto.decryptBSO(deviceKeys, syncKey), Charsets.UTF_8))
         val flags = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
-        val message = JSONObject().put(
-            "entries",
-            JSONArray().put(JSONObject().put("title", title).put("url", url)),
-        )
         val sealed = WebPushCrypto.encrypt(
             Base64.decode(keys.getString("publicKey"), flags),
             Base64.decode(keys.getString("authSecret"), flags),
@@ -54,8 +77,8 @@ object SendTabService {
         )
         FxAClient(transport = AccountStore.authTransport).invokeCommand(
             account.sessionTokenHex,
-            target.id,
-            OPEN_URI,
+            deviceId,
+            command,
             JSONObject().put("encrypted", Base64.encodeToString(sealed, flags)),
         )
     }

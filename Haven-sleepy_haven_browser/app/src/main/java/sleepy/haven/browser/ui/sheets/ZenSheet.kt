@@ -4,9 +4,13 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.animation.core.animate
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.WindowInsets
@@ -15,6 +19,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import sleepy.haven.browser.ui.motion.BackSwipeProgress
+import sleepy.haven.browser.ui.motion.BackSwipeSpring
+import sleepy.haven.browser.ui.motion.backSwipeSink
 
 /**
  * Gap between a sheet's drag handle and its first line of content. The handle
@@ -59,6 +67,12 @@ fun ZenSheet(
     contentWindowInsets: @Composable () -> WindowInsets = { BottomSheetDefaults.modalWindowInsets },
     /** Takes over Back. Without it, Back closes the sheet. */
     onBack: (() -> Unit)? = null,
+    /**
+     * Follows the system back swipe: the sheet shrinks and comes down a little
+     * as the finger pulls, its bottom edge staying on the screen. Letting the
+     * swipe go closes it, as Back does; cancelling puts it back.
+     */
+    predictiveBack: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     // Sheets open to the expanded anchor and are shown by ModalBottomSheet;
@@ -71,16 +85,41 @@ fun ZenSheet(
             setOf(SheetValue.Hidden, SheetValue.PartiallyExpanded, SheetValue.Expanded)
         },
     )
+    val backProgress = remember { mutableFloatStateOf(0f) }
+    val backScope = rememberCoroutineScope()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        // A sheet follows the back swipe down, its bottom edge staying put.
+        modifier = if (predictiveBack) Modifier.backSwipeSink({ backProgress.floatValue }) else Modifier,
         sheetState = state,
         shape = shape,
         containerColor = containerColor,
         dragHandle = dragHandle,
         contentWindowInsets = contentWindowInsets,
-        properties = androidx.compose.material3.ModalBottomSheetProperties(shouldDismissOnBackPress = onBack == null),
+        properties = androidx.compose.material3.ModalBottomSheetProperties(shouldDismissOnBackPress = onBack == null && !predictiveBack),
         content = {
-            if (onBack != null) androidx.activity.compose.BackHandler(onBack = onBack)
+            // The swipe's own handler closes the sheet when it is let go.
+            if (onBack != null && !predictiveBack) androidx.activity.compose.BackHandler(onBack = onBack)
+            // Inside the sheet: its window has its own back dispatcher, so a handler outside never hears the swipe.
+            if (predictiveBack) {
+                BackSwipeProgress(
+                    enabled = true,
+                    onProgress = { pulled -> backProgress.floatValue = pulled },
+                    onCancel = {
+                        backScope.launch {
+                            animate(backProgress.floatValue, 0f, animationSpec = BackSwipeSpring) { frame, _ ->
+                                backProgress.floatValue = frame
+                            }
+                        }
+                    },
+                    onBack = {
+                        backScope.launch {
+                            state.hide()
+                            (onBack ?: onDismiss).invoke()
+                        }
+                    },
+                )
+            }
             content()
         },
     )

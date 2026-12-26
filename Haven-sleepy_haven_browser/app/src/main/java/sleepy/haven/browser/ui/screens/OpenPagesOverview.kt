@@ -149,6 +149,8 @@ internal fun OpenPagesOverview(
     soloTarget: ZenSpaces.ZenSpace? = null,
     /** Cards on their way to a computer: out of the deck, closed only once the send succeeds. */
     sendingAway: Set<String> = emptySet(),
+    /** How far the system back swipe has come: the card at the front grows a little under it. */
+    backProgress: () -> Float = { 0f },
 ) {
     var soloArmed by remember { mutableStateOf(false) }
     val solo by androidx.compose.runtime.rememberUpdatedState(soloTarget)
@@ -842,7 +844,17 @@ internal fun OpenPagesOverview(
                                     1f
                                 }
                                 val sendScale = 1f - 0.94f * approachProgress
-                                val extraScale = dragScale * sendScale
+                                // The back swipe grows the card the deck rests on: letting go opens it.
+                                val backGrow = if (
+                                    abs(spot - focused) < 0.01f &&
+                                    grown == 0f &&
+                                    page.id != liftedId
+                                ) {
+                                    1f + 0.045f * backProgress()
+                                } else {
+                                    1f
+                                }
+                                val extraScale = dragScale * sendScale * backGrow
                                 scaleX = scale * extraScale
                                 scaleY = scale * extraScale
                                 translationX = left + frameWidth / 2f - deck.cardSize.width / 2f + aside +

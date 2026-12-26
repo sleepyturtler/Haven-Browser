@@ -99,6 +99,9 @@ import sleepy.haven.browser.ui.theme.ZenMenuGroup
 import sleepy.haven.browser.ui.theme.ZenMenuItem
 import sleepy.haven.browser.ui.theme.ZenType
 import sleepy.haven.browser.ui.theme.zenMenuItemColors
+import sleepy.haven.browser.ui.motion.BackSwipeHandler
+import sleepy.haven.browser.ui.motion.backSwipeLeave
+import sleepy.haven.browser.ui.motion.rememberBackSwipeState
 import sleepy.haven.browser.ui.motion.rememberReducedMotion
 import sleepy.haven.browser.util.Haptics
 import sleepy.haven.browser.util.PageTitle
@@ -335,7 +338,8 @@ fun MiniBrowserScreen(
     val density = LocalDensity.current
     val statusBars = WindowInsets.statusBars
     val navigationInset = dockNavigationInset()
-    val bottomBand = with(density) {
+    // Sideways there is no bar under the page, so no strip is kept for it.
+    val bottomBand = if (sideways()) 0f else with(density) {
         pageBottomBand(navigationInset).toPx()
     }
     /** The status bar's strip above the page: a card leaves it out. */
@@ -394,6 +398,9 @@ fun MiniBrowserScreen(
         focusManager.clearFocus()
         keyboardController?.hide()
     }
+
+    // The system back swipe pulls the new tab page down; letting go closes it.
+    val newTabBack = rememberBackSwipeState()
 
     /** Turns the new-tab sheet private or back. Turning it on asks for the phone's lock first. */
     fun toggleNewTabPrivate() {
@@ -991,6 +998,7 @@ fun MiniBrowserScreen(
                     pageCount = openPages.size,
                     onNewPage = ::toggleNewTabPage,
                     showNewTabPage = newTabPageVisible && !newTabPageFromOverview,
+                    newTabBackProgress = newTabBack.progress,
                     newTabPagePrivate = newTabPagePrivate,
                     onToggleNewTabPrivate = { toggleNewTabPrivate() },
                     onOpenNewTabTarget = { openPageInNewTab(it) },
@@ -1023,15 +1031,9 @@ fun MiniBrowserScreen(
         }
 
         if (showOverview) {
-            // Back closes the chips first, then quits/leaves the app from tabs view.
-            BackHandler(enabled = true) {
-                if (chipsExpanded || sendingCardId != null) {
-                    chipsExpanded = false
-                    sendingCardId = null
-                } else {
-                    context.activity()?.finish()
-                }
-            }
+            // Back closes the chips first, then leaves from the tabs view: the
+            // swipe grows the card the deck rests on as it goes.
+            val overviewBack = rememberBackSwipeState()
             key(deckGeneration, incognito) {
                 Box(Modifier.zIndex(1f)) {
                     OpenPagesOverview(
@@ -1081,9 +1083,24 @@ fun MiniBrowserScreen(
                             sendingCardId = null
                         },
                         onSendCancel = { sendingCardId = null },
+                        backProgress = overviewBack.progress,
                     )
                 }
             }
+            BackSwipeHandler(
+                state = overviewBack,
+                enabled = true,
+                onBack = {
+                    if (chipsExpanded || sendingCardId != null) {
+                        chipsExpanded = false
+                        sendingCardId = null
+                    } else {
+                        // Letting the swipe go opens the page the deck was showing.
+                        val card = openPages.firstOrNull { it.id == pages.active?.id && it.isPrivate == incognito }
+                        if (card != null) closeOverview(card) else context.activity()?.finish()
+                    }
+                },
+            )
         }
 
         val newTabSheetEnter = if (reducedMotion) {
@@ -1104,7 +1121,8 @@ fun MiniBrowserScreen(
             visibleState = overviewNewTabVisibility,
             modifier = Modifier
                 .fillMaxSize()
-                .zIndex(4f),
+                .zIndex(4f)
+                .backSwipeLeave(newTabBack.progress),
             enter = newTabSheetEnter,
             exit = newTabSheetExit,
         ) {
@@ -1117,9 +1135,10 @@ fun MiniBrowserScreen(
             )
         }
 
-        BackHandler(enabled = newTabPageVisible) {
-            closeNewTabPage()
-        }
+        // Composed after the page's own Back, so while a new tab is up it is
+        // the new tab the system swipe pulls down.
+        BackSwipeHandler(state = newTabBack, enabled = newTabPageVisible, onBack = ::closeNewTabPage)
+
 
         // A tap on the page while it lands takes it back.
         if (committingPull) {
@@ -1217,7 +1236,7 @@ fun MiniBrowserScreen(
                 newTabPageOpen = newTabPageVisible,
                 syncing = syncing,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
+                    .align(if (sideways()) Alignment.CenterEnd else Alignment.BottomCenter)
                     .zIndex(
                         if (newTabPageVisible ||
                             overviewNewTabVisibility.currentState ||
@@ -1321,6 +1340,8 @@ fun MiniBrowserScreen(
             spaces = allSpaces,
             essentialsForSpace = snapshot::essentialsFor,
             essentialsColumns = essentialsColumns,
+            normalTabsEnabled = snapshot.normalTabsCapability == ZenSpaces.NormalTabsCapability.ENABLED ||
+                snapshot.normalTabsPrefMissing,
             actions = spaceActions,
             onSelectSpace = { index ->
                 allSpaces.getOrNull(index)?.let { nextSpace ->
@@ -1393,7 +1414,7 @@ internal fun shareUrl(context: Context, url: String, title: String) {
     if (url.isEmpty()) return
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, url)
+        putExtra(Intent.EXTRA_TEXT, sleepy.haven.browser.data.cleanUrl(url))
         if (title.isNotEmpty()) putExtra(Intent.EXTRA_SUBJECT, title)
     }
     runCatching { context.startActivity(Intent.createChooser(intent, null)) }

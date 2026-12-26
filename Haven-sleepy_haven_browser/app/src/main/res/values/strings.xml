@@ -702,7 +702,9 @@
     <string name="ai_runs_on_phone">Runs on this phone</string>
     <string name="ai_server_model">Server model</string>
     <string name="ai_not_set_up">Not set up</string>
-    <string name="ai_turn_off">Turn off</string>
+    <string name="ai_danger_zone">Danger zone</string>
+    <string name="ai_danger_warning">Turns off Summarize, Ask and Voice, and permanently deletes downloaded and imported AI models. This cannot be undone.</string>
+    <string name="ai_disable_confirm">Disable and delete</string>
     <string name="ai_erase_key">Also erase the API key</string>
     <string name="ai_disable_all">Disable all AI features</string>
     <string name="ai_disable_all_note">Gemini Nano storage is in Android Settings > Apps > AICore</string>

@@ -1,5 +1,10 @@
 package sleepy.haven.browser.ui.screens
 
+import sleepy.haven.browser.sync.SendTabService
+import sleepy.haven.browser.data.DeviceNames
+import sleepy.haven.browser.ui.components.holdToDrag
+import sleepy.haven.browser.data.NodeMove
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.AnimatedContent
@@ -87,7 +92,7 @@ import sleepy.haven.browser.R
 import sleepy.haven.browser.data.EssentialsColumns
 import sleepy.haven.browser.sync.DeviceTabsService
 import sleepy.haven.browser.sync.ZenSpaces
-import sleepy.haven.browser.ui.components.EssentialsGrid
+import sleepy.haven.browser.data.ComputerTabState
 import sleepy.haven.browser.ui.components.ZenSpaceGradientBackground
 import sleepy.haven.browser.ui.components.ZenIconView
 import sleepy.haven.browser.ui.sheets.ZenSheet
@@ -119,6 +124,15 @@ class SpaceTabActions(
     val onUnpackFolder: (String, String) -> Unit = { _, _ -> },
     /** A folder long-press menu: delete the folder. */
     val onDeleteFolder: (String, String) -> Unit = { _, _ -> },
+    /** A normal tab dragged into the pinned section, at a place in it. */
+    val onPinTabAt: (String, String, Int) -> Unit = { _, _, _ -> },
+    /** A normal tab dragged onto the essentials. */
+    val onMoveNode: (NodeMove) -> Unit = {},
+    /** A space icon was dragged: its id and the new order of all spaces. */
+    val onReorderSpaces: (String, List<String>) -> Unit = { _, _ -> },
+    val onMakeEssential: (String, String, List<String>) -> Boolean = { _, _, _ -> true },
+    /** An essential moved to a new order. False when sync cannot hold that order. */
+    val onReorderEssential: (String, List<String>) -> Boolean = { _, _ -> true },
 )
 
 /**
@@ -144,7 +158,9 @@ internal fun TabsTopBar(
             exit = fadeOut(tween(120)),
         ) {
             Column {
-                Row(
+                if (sending) {
+                    DropSwitch(spaces, dropTargetSpaceId, onSpaceBoundsChanged, onChip)
+                } else Row(
                     Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
@@ -170,6 +186,62 @@ internal fun TabsTopBar(
                     color = zen.ink.copy(alpha = if (sending) 0.7f else 0f),
                     modifier = Modifier.padding(start = 20.dp, top = 8.dp),
                 )
+            }
+        }
+    }
+}
+
+/** The space switcher as a place to drop an open page: spaces, then Firefox computers. */
+@Composable
+private fun DropSwitch(
+    spaces: List<ZenSpaces.ZenSpace>,
+    hover: String?,
+    onBounds: (String, Rect) -> Unit,
+    onPick: (ZenSpaces.ZenSpace) -> Unit,
+) {
+    val zen = LocalZenColors.current
+    // Grows as it appears, like the tabs panel's switcher when held. The sizes
+    // themselves grow, not a layer, so the drop bounds stay true to what is seen.
+    val grow = remember { Animatable(1f) }
+    LaunchedEffect(Unit) { grow.animateTo(1.3f, spring(dampingRatio = 0.6f, stiffness = 500f)) }
+    Column(
+        Modifier.fillMaxWidth().padding(end = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // Always takes its line, so the slots don't move when a name shows.
+        Text(
+            text = spaces.firstOrNull { it.id == hover }?.name.orEmpty(),
+            style = ZenType.rounded(14, FontWeight.SemiBold),
+            color = zen.ink,
+            maxLines = 1,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(zen.background)
+                .background(zen.lift)
+                .horizontalScroll(rememberScrollState())
+                .padding(4.dp),
+        ) {
+            spaces.forEach { space ->
+                Box(
+                    Modifier
+                        .onGloballyPositioned { onBounds(space.id, it.boundsInRoot()) }
+                        .clip(RoundedCornerShape(50))
+                        .background(if (space.id == hover) zen.ink.copy(alpha = 0.16f) else Color.Transparent)
+                        .clickable { onPick(space) }
+                        .height(48.dp * grow.value)
+                        .padding(horizontal = 14.dp * grow.value),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val icon = space.icon
+                    if (space.id.startsWith("pc:") || icon.isNullOrEmpty()) {
+                        Text(space.name, style = ZenType.rounded(14, FontWeight.SemiBold), color = zen.ink, maxLines = 1)
+                    } else {
+                        ZenIconView(icon = icon, size = 22.dp * grow.value, foreground = zen.ink)
+                    }
+                }
             }
         }
     }
@@ -327,6 +399,8 @@ private fun SwitchSegment(
     }
 }
 
+private const val ESSENTIAL_ORDER = "zen-essentials"
+
 /**
  * A space's desktop tabs: its essentials, pinned tabs and folders, and the
  * normal tabs when Zen syncs them. A tap opens a tab as a new page here; the
@@ -345,9 +419,35 @@ internal fun SpacePanel(
     onDismiss: () -> Unit,
     /** Opens on this computer's page instead of the space. Its tabs may still be loading. */
     startComputer: DeviceTabsService.Computer? = null,
+    /** False when Zen does not sync regular tabs, so nothing can be unpinned. */
+    normalTabsEnabled: Boolean = false,
 ) {
     val isDark = LocalZenColors.current.isDark
+    // An order for essentials from several containers, which sync cannot hold: kept on this phone.
+    val orderContext = androidx.compose.ui.platform.LocalContext.current
+    var essentialOrder by remember { mutableStateOf(ComputerTabState.order(orderContext, ESSENTIAL_ORDER)) }
+    fun saveEssentialOrder(order: List<String>, synced: Boolean) {
+        val others = essentialOrder.filterNot { it in order }
+        essentialOrder = if (synced) others else order + others
+        ComputerTabState.setOrder(orderContext, ESSENTIAL_ORDER, essentialOrder)
+    }
     val scope = rememberCoroutineScope()
+    val drop = remember { SwitchDrop() }
+    fun sendToFirefox(computerId: String, tab: ZenSpaces.ZenTab) {
+        scope.launch {
+            val message = try {
+                val target = SendTabService.targets(orderContext).first { it.id == computerId }
+                SendTabService.send(orderContext, target, tab.displayTitle, tab.url)
+                "Sent to ${DeviceNames.get(orderContext, computerId) ?: target.name}"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("SendTab", "send failed: $e")
+                "Couldn't send the tab"
+            }
+            android.widget.Toast.makeText(orderContext, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     val haptic = sleepy.haven.browser.util.rememberHaptic()
     val lastIndex = spaces.lastIndex
     val index = spaces.indexOfFirst { it.id == space.id }.coerceAtLeast(0)
@@ -420,6 +520,8 @@ internal fun SpacePanel(
         onDismiss = onDismiss,
         skipPartiallyExpanded = true,
         dragHandle = null,
+        // The back swipe sinks the panel; its bottom edge holds the screen's.
+        predictiveBack = true,
         containerColor = animatedContainerColor,
         contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0.dp, 0.dp, 0.dp, 0.dp) },
     ) {
@@ -533,7 +635,8 @@ internal fun SpacePanel(
                             onTurn = { haptic.tick() },
                         ),
                 ) {
-                    Box(Modifier.fillMaxSize().graphicsLayer { translationX = -strip.position * size.width }) {
+                    // Clipped, so a neighbouring space can't show over a Firefox page.
+                    Box(Modifier.fillMaxSize().graphicsLayer { translationX = -strip.position * size.width }.clipToBounds()) {
                     for (i in window) {
                         val pageSpace = spaces[i]
                         key(pageSpace.id) {
@@ -589,6 +692,19 @@ internal fun SpacePanel(
                                         actions.onMoveTab(id, pageSpace.id, folderId)
                                     },
                                     onPinTab = { id -> actions.onPinTab(id, pageSpace.id) },
+                                    onPinTabAt = { id, at -> actions.onPinTabAt(id, pageSpace.id, at) },
+                                    onMakeEssential = { id, order ->
+                                        saveEssentialOrder(order, actions.onMakeEssential(id, pageSpace.id, order))
+                                    },
+                                    onReorderEssential = { id, order ->
+                                        saveEssentialOrder(order, actions.onReorderEssential(id, order))
+                                    },
+                                    essentials = ComputerTabState.arrange(pageEssentials, essentialOrder) { it.id },
+                                    essentialsColumns = essentialsColumns,
+                                    normalTabsEnabled = normalTabsEnabled,
+                                    drop = drop,
+                                    onSendTab = ::sendToFirefox,
+                                    onMoveNode = actions.onMoveNode,
                                     onReorderTab = { id, section, delta ->
                                         actions.onReorderTab(pageSpace.id, id, section, delta)
                                     },
@@ -609,17 +725,6 @@ internal fun SpacePanel(
                                     },
                                     onOpenUrl = onOpenUrl,
                                     modifier = Modifier.fillMaxSize(),
-                                    header = {
-                                        if (pageEssentials.isNotEmpty()) {
-                                            EssentialsGrid(
-                                                tabs = pageEssentials,
-                                                columns = essentialsColumns,
-                                                onOpenUrl = onOpenUrl,
-                                                onRenameTab = actions.onRenameTab,
-                                                modifier = Modifier.padding(bottom = 10.dp),
-                                            )
-                                        }
-                                    },
                                 )
                             }
                         }
@@ -643,10 +748,16 @@ internal fun SpacePanel(
                 CompositionLocalProvider(LocalZenColors provides chromeColors) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.Bottom,
                     ) {
-                        if (spaces.size > 1 && spaceBarShown) {
+                        // Shrinks away instead of vanishing, so the switch glides to the middle.
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = spaces.size > 1 && spaceBarShown,
+                            modifier = Modifier.weight(1f, fill = false),
+                            enter = androidx.compose.animation.expandHorizontally(tween(300)) + androidx.compose.animation.fadeIn(tween(300)),
+                            exit = androidx.compose.animation.shrinkHorizontally(tween(300)) + fadeOut(tween(200)),
+                        ) {
                             SpaceBar(
                                 spaces = spaces,
                                 selected = barSelected,
@@ -654,7 +765,9 @@ internal fun SpacePanel(
                                     strip.settle(0)
                                     settleTo(it.toFloat(), it)
                                 },
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier.padding(end = if (computers.isNotEmpty()) 10.dp else 0.dp),
+                                onReorder = actions.onReorderSpaces,
+                                drop = drop,
                             )
                         }
                         if (computers.isNotEmpty()) {
@@ -665,6 +778,7 @@ internal fun SpacePanel(
                                 showZen = true,
                                 onSelect = { strip.settle(it) },
                                 onHeld = { switchHeld = it },
+                                drop = drop,
                                 modifier = Modifier.widthIn(max = 190.dp),
                             )
                         }
@@ -682,16 +796,67 @@ private fun SpaceBar(
     selected: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    onReorder: (String, List<String>) -> Unit = { _, _ -> },
+    drop: SwitchDrop? = null,
 ) {
     val zen = LocalZenColors.current
+    var held by remember { mutableStateOf(-1) }
+    var moved by remember { mutableStateOf(0f) }
+    val slot = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
+    fun landing() = (held + kotlin.math.round(moved / slot).toInt()).coerceIn(0, spaces.lastIndex)
+    fun drop(commit: Boolean) {
+        val from = held
+        if (from < 0) return
+        val to = landing()
+        held = -1
+        if (!commit || to == from) return
+        val ids = spaces.map { it.id }.toMutableList()
+        val id = ids.removeAt(from)
+        ids.add(to, id)
+        val keep = ids.indexOf(spaces.getOrNull(selected)?.id)
+        onReorder(id, ids)
+        if (keep >= 0) onSelect(keep)
+    }
     val fallback = stringResource(R.string.share_workspace)
     val names = spaces.map { it.name.ifEmpty { fallback } }
-    SlideSwitch(names, selected, onSelect, slotWidth = 56.dp, modifier = modifier) { i ->
+    SlideSwitch(
+        names,
+        selected,
+        onSelect,
+        slotWidth = 56.dp,
+        modifier = modifier,
+        dropIndex = spaces.indexOfFirst { it.id == drop?.hover }.takeIf { it >= 0 },
+        onSlot = { i, rect -> spaces.getOrNull(i)?.let { drop?.bounds?.put(it.id, rect) } },
+    ) { i ->
         val icon = spaces[i].icon
-        if (icon.isNullOrEmpty()) {
-            Text(names[i].take(1), style = ZenType.rounded(15, FontWeight.SemiBold), color = zen.ink)
-        } else {
-            ZenIconView(icon = icon, size = 20.dp, foreground = zen.ink)
+        androidx.compose.foundation.layout.Box(
+            Modifier
+                .graphicsLayer {
+                    translationX = when {
+                        held < 0 -> 0f
+                        i == held -> moved
+                        i > held && i <= landing() -> -slot
+                        i < held && i >= landing() -> slot
+                        else -> 0f
+                    }
+                }
+                .holdToDrag(
+                    onHold = {},
+                    onStart = {
+                        moved = 0f
+                        held = i
+                    },
+                    onDrag = { moved += it.x },
+                    onEnd = { drop(commit = true) },
+                    onCancel = { drop(commit = false) },
+                )
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            if (icon.isNullOrEmpty()) {
+                Text(names[i].take(1), style = ZenType.rounded(15, FontWeight.SemiBold), color = zen.ink)
+            } else {
+                ZenIconView(icon = icon, size = 20.dp, foreground = zen.ink)
+            }
         }
     }
 }

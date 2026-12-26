@@ -1,5 +1,6 @@
 package sleepy.haven.browser
 
+import sleepy.haven.browser.data.NodeMove
 import sleepy.haven.browser.util.ScreenOrientation
 import android.content.res.Configuration
 import android.app.Activity
@@ -678,6 +679,11 @@ private fun SpacesBrowserRoot(viewModel: AppViewModel) {
             onRenameTab = { id, label -> viewModel.renameTab(id, label) },
             onMoveTab = { id, spaceId, folderId -> viewModel.moveTab(id, spaceId, folderId) },
             onPinTab = { id, spaceId -> viewModel.pinTab(id, spaceId) },
+            onPinTabAt = { id, spaceId, at -> viewModel.pinTabAt(id, spaceId, at) },
+            onMakeEssential = { id, spaceId, order -> viewModel.makeEssential(id, spaceId, order) },
+            onMoveNode = viewModel::moveNode,
+            onReorderSpaces = viewModel::reorderSpaces,
+            onReorderEssential = { id, order -> viewModel.reorderEssential(id, order) },
             onReorderTab = { spaceId, id, section, delta -> viewModel.reorderTab(spaceId, id, section, delta) },
             onReorderTabTo = { spaceId, id, section, targetIndex -> viewModel.reorderTabTo(spaceId, id, section, targetIndex) },
             onCreateFolder = { spaceId, tabId, name -> viewModel.createFolder(spaceId, tabId, name) },

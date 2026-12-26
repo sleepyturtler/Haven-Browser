@@ -1,13 +1,19 @@
 {
   "manifest_version": 2,
   "name": "Haven Core",
-  "version": "1.5",
+  "version": "1.6",
   "description": "Haven's own page features: Boosts and element zapping.",
   "browser_specific_settings": {
     "gecko": { "id": "haven-core@haven.browser" }
   },
   "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons"],
   "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["autoconsent.js", "consent-gate.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    },
     {
       "matches": ["http://*/*", "https://*/*"],
       "js": ["content.js"],

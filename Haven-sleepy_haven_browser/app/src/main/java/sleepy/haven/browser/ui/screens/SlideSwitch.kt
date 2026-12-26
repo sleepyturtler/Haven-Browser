@@ -1,5 +1,9 @@
 package sleepy.haven.browser.ui.screens
 
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
@@ -69,6 +73,9 @@ internal fun SlideSwitch(
     hugContent: Boolean = false,
     modifier: Modifier = Modifier,
     onHeld: (Boolean) -> Unit = {},
+    /** A dragged tab is over this slot. */
+    dropIndex: Int? = null,
+    onSlot: (Int, Rect) -> Unit = { _, _ -> },
     content: @Composable (Int) -> Unit,
 ) {
     val zen = LocalZenColors.current
@@ -80,23 +87,23 @@ internal fun SlideSwitch(
     // Where each slot lies in the row, for the highlight and the finger.
     var bounds by remember(labels.size) { mutableStateOf(List(labels.size) { 0f to 0f }) }
     val grow by animateFloatAsState(
-        targetValue = if (held) 1.3f else 1f,
+        targetValue = if (held || dropIndex != null) 1.3f else 1f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
         label = "slideSwitchGrow",
     )
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            text = labels.getOrNull(selected).orEmpty(),
+            text = labels.getOrNull(dropIndex ?: selected).orEmpty(),
             style = ZenType.rounded(14, FontWeight.SemiBold),
             color = zen.ink,
             maxLines = 1,
             modifier = Modifier.graphicsLayer {
-                alpha = ((grow - 1f) / 0.3f).coerceIn(0f, 1f)
+                alpha = if (dropIndex != null) 1f else ((grow - 1f) / 0.3f).coerceIn(0f, 1f)
                 translationY = -(grow - 1f) * 32.dp.toPx()
             },
         )
         val slide by animateFloatAsState(
-            targetValue = selected.toFloat(),
+            targetValue = (dropIndex ?: selected).toFloat(),
             animationSpec = spring(dampingRatio = 0.55f, stiffness = 380f),
             label = "slideSwitchSlide",
         )
@@ -172,6 +179,7 @@ internal fun SlideSwitch(
                                 bounds = bounds.toMutableList().also { it[i] = placed }
                             }
                         }
+                        .onGloballyPositioned { onSlot(i, it.boundsInRoot()) }
                         .height(40.dp)
                         .clip(RoundedCornerShape(50))
                         .semantics {
@@ -186,6 +194,12 @@ internal fun SlideSwitch(
             }
         }
     }
+}
+
+/** Where a dragged tab can be let go on the switchers: a space id, or "pc:" and a computer id. */
+internal class SwitchDrop {
+    val bounds = mutableStateMapOf<String, Rect>()
+    var hover by mutableStateOf<String?>(null)
 }
 
 /** A position counted in pages, moved by a finger and then settled on one. */

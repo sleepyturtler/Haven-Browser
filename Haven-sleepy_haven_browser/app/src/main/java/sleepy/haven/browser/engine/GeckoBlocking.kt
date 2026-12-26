@@ -17,9 +17,10 @@ import sleepy.haven.browser.data.ContentBlockingSettings
  *  - Ads: Gecko's ad-tracker category.
  *  - Trackers: analytics, social, cryptominers and fingerprinters.
  *
- * Not on Gecko yet: the cookie-banner switch, and turning blocking off for a
- * single site. Both need GeckoView calls that this GeckoView version does not
- * have under the names the first version of this file used.
+ * Cookie banners are not set here: Haven Core runs autoconsent in the page.
+ *
+ * Per site: GeckoPage turns tracking protection off as a page loads, and
+ * UBlock hands uBlock the same sites to trust.
  */
 object GeckoBlocking {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

@@ -1,6 +1,7 @@
 package sleepy.haven.browser.data
 
 import android.content.Context
+import sleepy.haven.browser.sync.SpacesSyncEdits
 import sleepy.haven.browser.sync.ZenSpaces
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -154,6 +155,21 @@ object SnapshotCache {
     fun pinCachedTab(tabId: String, spaceId: String, fetchedAtMillis: Long) {
         val current = cachedSnapshotShared ?: return
         cache(SpacesSyncCacheOps.pinTab(current, tabId, spaceId, fetchedAtMillis))
+    }
+
+    fun makeCachedEssential(tabId: String, spaceId: String, fetchedAtMillis: Long) {
+        val current = cachedSnapshotShared ?: return
+        cache(SpacesSyncCacheOps.makeEssential(current, tabId, spaceId, fetchedAtMillis))
+    }
+
+    fun reorderCachedEssential(tabId: String, section: List<String>, targetIndex: Int, fetchedAtMillis: Long) {
+        val current = cachedSnapshotShared ?: return
+        cache(SpacesSyncCacheOps.reorderEssential(current, tabId, section, targetIndex, fetchedAtMillis))
+    }
+
+    fun moveCachedNode(move: NodeMove, fetchedAtMillis: Long) {
+        val current = cachedSnapshotShared ?: return
+        cache(SpacesSyncCacheOps.moveNode(current, move, fetchedAtMillis))
     }
 
     fun reorderCachedTab(
@@ -467,6 +483,133 @@ internal object SpacesSyncCacheOps {
         }
         if (!changed) return snapshot
         return snapshot.copy(spaces = spaces, fetchedAtMillis = fetchedAtMillis)
+    }
+
+    /** An essential leaves the grid and joins the end of a space's pinned tabs. */
+    fun pinEssential(
+        snapshot: ZenSpaces.ZenSnapshot,
+        tabId: String,
+        spaceId: String,
+        fetchedAtMillis: Long,
+    ): ZenSpaces.ZenSnapshot {
+        val tab = snapshot.essentials.values.flatten().firstOrNull { it.id == tabId } ?: return snapshot
+        if (snapshot.spaces.none { it.id == spaceId }) return snapshot
+        return snapshot.copy(
+            spaces = snapshot.spaces.map {
+                if (it.id != spaceId) it else it.copy(pinned = it.pinned + ZenSpaces.ZenItem.Tab(tab))
+            },
+            essentials = snapshot.essentials.mapValues { (_, tabs) -> tabs.filter { it.id != tabId } },
+            fetchedAtMillis = fetchedAtMillis,
+        )
+    }
+
+    /** The optimistic form of a drag: takes the node from wherever it is and puts it at [move]. */
+    fun moveNode(snapshot: ZenSpaces.ZenSnapshot, move: NodeMove, fetchedAtMillis: Long): ZenSpaces.ZenSnapshot {
+        val id = move.id
+        var found: ZenSpaces.ZenItem? = snapshot.essentials.values.flatten()
+            .firstOrNull { it.id == id }?.let { ZenSpaces.ZenItem.Tab(it) }
+
+        fun strip(folder: ZenSpaces.ZenFolder): ZenSpaces.ZenFolder {
+            folder.tabs.firstOrNull { it.id == id }?.let { found = ZenSpaces.ZenItem.Tab(it) }
+            folder.subfolders?.firstOrNull { it.id == id }?.let { found = ZenSpaces.ZenItem.Folder(it) }
+            return folder.copy(
+                tabs = folder.tabs.filter { it.id != id },
+                subfolders = folder.subfolders?.filter { it.id != id }?.map { strip(it) },
+                order = folder.order.filter { it != id },
+            )
+        }
+        fun stripAll(items: List<ZenSpaces.ZenItem>) = items.mapNotNull { item ->
+            when {
+                item.id == id -> {
+                    found = item
+                    null
+                }
+                item is ZenSpaces.ZenItem.Folder -> ZenSpaces.ZenItem.Folder(strip(item.folder))
+                else -> item
+            }
+        }
+        val stripped = snapshot.spaces.map { it.copy(pinned = stripAll(it.pinned), tabs = stripAll(it.tabs)) }
+        val node = found ?: return snapshot
+
+        fun place(items: List<ZenSpaces.ZenItem>): List<ZenSpaces.ZenItem> {
+            val byId = (items + node).associateBy { it.id }
+            val ids = SpacesSyncEdits.union(items.map { it.id }, listOf(id))
+            return SpacesSyncEdits.movedTo(ids, move.section, id, move.index).mapNotNull { byId[it] }
+        }
+        fun fill(folder: ZenSpaces.ZenFolder): ZenSpaces.ZenFolder {
+            if (folder.id != move.folderId) return folder.copy(subfolders = folder.subfolders?.map { fill(it) })
+            // A split inside a folder shows as its tabs, as a reload would.
+            val tabs = when (node) {
+                is ZenSpaces.ZenItem.Tab -> listOf(node.tab)
+                is ZenSpaces.ZenItem.Split -> node.split.tabs
+                is ZenSpaces.ZenItem.Folder -> emptyList()
+            }
+            val subfolder = (node as? ZenSpaces.ZenItem.Folder)?.folder
+            val added = tabs.map { it.id } + listOfNotNull(subfolder?.id)
+            val order = SpacesSyncEdits.union(folder.order, move.section.filter { it != id } + added)
+                .toMutableList()
+            order.removeAll(added)
+            val anchor = move.section.filter { it != id }.getOrNull(move.index)
+            order.addAll(anchor?.let { order.indexOf(it) }?.takeIf { it >= 0 } ?: order.size, added)
+            return folder.copy(
+                tabs = folder.tabs + tabs,
+                subfolders = subfolder?.let { folder.subfolders.orEmpty() + it } ?: folder.subfolders,
+                order = order,
+            )
+        }
+        return snapshot.copy(
+            spaces = stripped.map { space ->
+                when {
+                    space.id != move.spaceId -> space
+                    move.folderId != null -> space.copy(
+                        pinned = space.pinned.map {
+                            if (it is ZenSpaces.ZenItem.Folder) ZenSpaces.ZenItem.Folder(fill(it.folder)) else it
+                        },
+                    )
+                    move.pinned -> space.copy(pinned = place(space.pinned))
+                    else -> space.copy(tabs = place(space.tabs))
+                }
+            },
+            essentials = snapshot.essentials.mapValues { (_, tabs) -> tabs.filter { it.id != id } },
+            fetchedAtMillis = fetchedAtMillis,
+        )
+    }
+
+    fun reorderEssential(
+        snapshot: ZenSpaces.ZenSnapshot,
+        tabId: String,
+        section: List<String>,
+        targetIndex: Int,
+        fetchedAtMillis: Long,
+    ): ZenSpaces.ZenSnapshot = snapshot.copy(
+        essentials = snapshot.essentials.mapValues { (_, tabs) ->
+            val moved = tabs.firstOrNull { it.id == tabId }
+            if (moved == null || tabs.map { it.id } != section) tabs
+            else tabs.toMutableList().apply {
+                remove(moved)
+                add(targetIndex.coerceIn(0, size), moved)
+            }
+        },
+        fetchedAtMillis = fetchedAtMillis,
+    )
+
+    /** A normal or pinned tab leaves its space and joins the essentials of the space's container. */
+    fun makeEssential(
+        snapshot: ZenSpaces.ZenSnapshot,
+        tabId: String,
+        spaceId: String,
+        fetchedAtMillis: Long,
+    ): ZenSpaces.ZenSnapshot {
+        val space = snapshot.spaces.firstOrNull { it.id == spaceId } ?: return snapshot
+        val tab = (space.tabs + space.pinned).filterIsInstance<ZenSpaces.ZenItem.Tab>()
+            .firstOrNull { it.tab.id == tabId }?.tab ?: return snapshot
+        val bucket = space.containerGuid?.takeIf { it.isNotEmpty() } ?: "default"
+        val spaces = snapshot.spaces.map {
+            if (it.id != spaceId) it
+            else it.copy(pinned = it.pinned.filter { i -> i.id != tabId }, tabs = it.tabs.filter { i -> i.id != tabId })
+        }
+        val essentials = snapshot.essentials + (bucket to (snapshot.essentials[bucket].orEmpty() + tab))
+        return snapshot.copy(spaces = spaces, essentials = essentials, fetchedAtMillis = fetchedAtMillis)
     }
 
     /**

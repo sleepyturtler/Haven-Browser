@@ -1,5 +1,9 @@
 package sleepy.haven.browser.ai
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
@@ -726,19 +730,39 @@ fun AiControls(onOpen: (AiPage) -> Unit) {
             )
         }
 
-        Label(stringResource(R.string.ai_turn_off))
+        Text(
+            stringResource(R.string.ai_danger_zone),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+        )
+        var confirmKill by remember { mutableStateOf(false) }
         ZenListGroup {
             ZenSwitchListItem(headline = stringResource(R.string.ai_erase_key), checked = wipeKey, onCheckedChange = { wipeKey = it })
             ZenListItem(
                 headline = stringResource(R.string.ai_disable_all),
-                supportingText = stringResource(R.string.ai_disable_all_note),
-                onClick = {
-                    ModelDownload.cancel()
-                    scope.launch { LocalModelProvider.unload() }
-                    settings.disableAll(wipeKey)
-                    summarize = false
-                    ask = false
-                    voice = false
+                supportingText = stringResource(R.string.ai_danger_warning),
+                onClick = { confirmKill = true },
+            )
+        }
+        if (confirmKill) {
+            AlertDialog(
+                onDismissRequest = { confirmKill = false },
+                title = { Text(stringResource(R.string.ai_disable_all)) },
+                text = { Text(stringResource(R.string.ai_danger_warning) + "\n\n" + stringResource(R.string.ai_disable_all_note)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmKill = false
+                        ModelDownload.cancel()
+                        scope.launch { LocalModelProvider.unload() }
+                        settings.disableAll(wipeKey)
+                        summarize = false
+                        ask = false
+                        voice = false
+                    }) { Text(stringResource(R.string.ai_disable_confirm), color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmKill = false }) { Text(stringResource(R.string.common_cancel)) }
                 },
             )
         }

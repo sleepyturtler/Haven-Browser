@@ -188,6 +188,9 @@ fun SettingsSheet(
         onDismiss = onDone,
         skipPartiallyExpanded = true,
         onBack = back,
+        // Back from a subpage returns to the page before it, which is no
+        // dismissal: only the main page follows the back swipe down.
+        predictiveBack = page == SettingsPage.MAIN,
     ) {
         AnimatedContent(
             targetState = page,

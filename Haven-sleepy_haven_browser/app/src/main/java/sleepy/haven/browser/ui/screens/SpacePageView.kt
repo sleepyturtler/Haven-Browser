@@ -1,10 +1,34 @@
 package sleepy.haven.browser.ui.screens
 
+import sleepy.haven.browser.data.NodeMove
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import sleepy.haven.browser.ui.components.DragHooks
+import sleepy.haven.browser.ui.components.FolderDrag
+import sleepy.haven.browser.ui.components.ZenTabIcon
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.positionInRoot
+import sleepy.haven.browser.data.EssentialsColumns
+import sleepy.haven.browser.ui.components.DropSlot
+import sleepy.haven.browser.ui.components.EssentialGeometry
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -36,6 +60,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import sleepy.haven.browser.ui.components.EssentialsGrid
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -82,6 +107,10 @@ internal fun SpacePageView(
     onRenameTab: (String, String) -> Unit,
     onMoveTab: (String, String?) -> Unit = { _, _ -> },
     onPinTab: (String) -> Unit = {},
+    /** A normal tab was dropped into the pinned section, at this place in it. */
+    onPinTabAt: (String, Int) -> Unit = { _, _ -> },
+    /** A normal tab was dropped on the essentials. */
+    onMakeEssential: (String, List<String>) -> Unit = { _, _ -> },
     onReorderTab: (String, List<String>, Int) -> Unit = { _, _, _ -> },
     /** A dragged tab landed at a place in its section (the ids shown with it, including itself). */
     onReorderTabTo: (String, List<String>, Int) -> Unit = { _, _, _ -> },
@@ -95,8 +124,17 @@ internal fun SpacePageView(
     onDeleteFolder: (String) -> Unit = {},
     onOpenUrl: (String, String?) -> Unit,
     modifier: Modifier = Modifier,
-    /** Shown above the tabs and scrolling with them: the space's essentials. */
-    header: @Composable () -> Unit = {},
+    essentials: List<ZenSpaces.ZenTab> = emptyList(),
+    essentialsColumns: EssentialsColumns = EssentialsColumns.AUTOMATIC,
+    /** An essential was moved; the list is the new order. */
+    onReorderEssential: (String, List<String>) -> Unit = { _, _ -> },
+    /** Anything but an essential reorder was dragged somewhere. */
+    onMoveNode: (NodeMove) -> Unit = {},
+    /** False when Zen does not sync regular tabs, so nothing can be unpinned. */
+    normalTabsEnabled: Boolean = false,
+    /** The switchers under the list: where a held tab can go besides this space. */
+    drop: SwitchDrop = remember { SwitchDrop() },
+    onSendTab: (String, ZenSpaces.ZenTab) -> Unit = { _, _ -> },
 ) {
     val fallbackName = stringResource(R.string.share_workspace)
     val moveSpaceName = space.name.ifEmpty { fallbackName }
@@ -107,104 +145,343 @@ internal fun SpacePageView(
     val listState = rememberLazyListState()
     val pinnedIds = space.pinned.map { it.id }
     val tabIds = space.tabs.map { it.id }
-    // Drag state: the tab row follows the finger; on release it lands at a new
-    // place or in a folder it was dropped on. Bounds are measured on screen.
+    // Drag state. While a tab is held, the list shows where everything would
+    // end up: the others move over and a dashed box marks the landing place.
     val rowBounds = remember { mutableStateMapOf<String, Rect>() }
+    val grid = remember { EssentialGeometry() }
     var dragId by remember { mutableStateOf<String?>(null) }
-    var dragDelta by remember { mutableFloatStateOf(0f) }
-    var dragStartCenter by remember { mutableFloatStateOf(0f) }
-    var dragSection by remember { mutableStateOf<List<String>>(emptyList()) }
-    var dragHeights by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
-    var dragPinned by remember { mutableStateOf(true) }
-    var dropFolderId by remember { mutableStateOf<String?>(null) }
-    var dropIndex by remember { mutableStateOf<Int?>(null) }
+    var dragFrom by remember { mutableStateOf(TabSection.PINNED) }
+    var dragFolder by remember { mutableStateOf<String?>(null) }
+    var listBottom by remember { mutableFloatStateOf(0f) }
+    var rootLeft by remember { mutableFloatStateOf(0f) }
+    var dragStart by remember { mutableStateOf(Offset.Zero) }
+    var dragDelta by remember { mutableStateOf(Offset.Zero) }
+    var target by remember { mutableStateOf<DropTarget?>(null) }
+    var listTop by remember { mutableFloatStateOf(0f) }
+    var headerBounds by remember { mutableStateOf(Rect.Zero) }
+    var dividerBounds by remember { mutableStateOf(Rect.Zero) }
+    val density = LocalDensity.current
+    val slotHeight = with(density) { 56.dp.toPx() }
+    val slop = with(density) { 8.dp.toPx() }
+
+    fun foldersIn(items: List<ZenSpaces.ZenItem>): List<ZenSpaces.ZenFolder> {
+        fun all(f: ZenSpaces.ZenFolder): List<ZenSpaces.ZenFolder> =
+            listOf(f) + f.subfolders.orEmpty().flatMap { all(it) }
+        return items.filterIsInstance<ZenSpaces.ZenItem.Folder>().flatMap { all(it.folder) }
+    }
+    val folders = foldersIn(space.pinned)
+    fun childIds(f: ZenSpaces.ZenFolder): List<String> {
+        val rank = f.order.withIndex().associate { (i, id) -> id to i }
+        return (f.subfolders.orEmpty().map { it.id } + f.tabs.map { it.id }).sortedBy { rank[it] ?: Int.MAX_VALUE }
+    }
+    val essentialTab = essentials.firstOrNull { it.id == dragId }
+    val heldItem = (space.pinned + space.tabs).firstOrNull { it.id == dragId }
+    val heldTab = essentialTab
+        ?: (heldItem as? ZenSpaces.ZenItem.Tab)?.tab
+        ?: folders.flatMap { it.tabs }.firstOrNull { it.id == dragId }
+    val heldFolder = folders.firstOrNull { it.id == dragId }
+
+    val otherEssentials = essentials.filter { it.id != dragId }
+    val otherPinned = space.pinned.filter { it.id != dragId }
+    val otherTabs = space.tabs.filter { it.id != dragId }
+    fun shown(key: String) = listState.layoutInfo.visibleItemsInfo.any { it.key == key }
+    fun showsSlot(section: TabSection): Boolean {
+        if (dragId == null) return false
+        if (target?.section == section) return target?.folder == null
+        // An empty section has nowhere to aim at without its box.
+        return when (section) {
+            TabSection.ESSENTIALS -> otherEssentials.isEmpty()
+            TabSection.PINNED -> otherPinned.isEmpty()
+            TabSection.NORMAL -> normalTabsEnabled && otherTabs.isEmpty()
+        }
+    }
+    fun slotIndex(section: TabSection) = target?.takeIf { it.section == section }?.index ?: 0
+
+    // The list's item keys, top to bottom: tells whether an unseen row is above or below.
+    fun listKeys(): List<String> = buildList {
+        add("header")
+        space.pinned.forEach { add(it.id) }
+        add("normal-divider")
+        space.tabs.forEach { add(it.id) }
+    }
+
+    /** How many rows of [items] sit above the finger. */
+    fun countAbove(items: List<ZenSpaces.ZenItem>, y: Float): Int {
+        val keys = listKeys()
+        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
+        val firstAt = keys.indexOf(first)
+        return items.count { item ->
+            if (shown(item.id)) (rowBounds[item.id]?.center?.y ?: Float.MAX_VALUE) < y
+            else keys.indexOf(item.id) < firstAt
+        }
+    }
+
+    /** Where the held item started: its section, its folder and its place there. */
+    fun originIndex(id: String): Int = when {
+        dragFolder != null -> folders.firstOrNull { it.id == dragFolder }?.let { childIds(it).indexOf(id) } ?: 0
+        dragFrom == TabSection.ESSENTIALS -> essentials.indexOfFirst { it.id == id }
+        dragFrom == TabSection.PINNED -> space.pinned.indexOfFirst { it.id == id }
+        else -> space.tabs.indexOfFirst { it.id == id }
+    }.coerceAtLeast(0)
+
+    /** The folder spot under [y], innermost folder first, for a held tab. */
+    fun folderTarget(y: Float): DropTarget? {
+        val held = folders.firstOrNull { it.id == dragId }
+        val own = held?.let { foldersIn(listOf(ZenSpaces.ZenItem.Folder(it))).map { f -> f.id } }.orEmpty()
+        for (folder in folders.asReversed()) {
+            if (folder.id in own) continue
+            // A live folder's contents are generated; nothing goes into it.
+            if (folder.live != null) continue
+            val block = rowBounds[folder.id] ?: continue
+            val head = rowBounds["head:${folder.id}"] ?: continue
+            if (y < block.top || y > block.bottom) continue
+            val others = childIds(folder).filter { it != dragId }
+            if (y <= head.bottom) {
+                // The middle of the folder's own row drops into it; its edges move past it.
+                if (y < head.top + head.height / 4 || y > head.bottom - head.height / 4) continue
+                return DropTarget(TabSection.PINNED, others.size, folder.id, onHead = true)
+            }
+            return DropTarget(
+                TabSection.PINNED,
+                others.count { (rowBounds[it]?.center?.y ?: Float.MAX_VALUE) < y },
+                folder.id,
+            )
+        }
+        return null
+    }
 
     fun updateDrop() {
-        val id = dragId ?: return
-        val pointY = dragStartCenter + dragDelta
-        dropFolderId = if (dragPinned) {
-            space.pinned.firstOrNull { item ->
-                item is ZenSpaces.ZenItem.Folder && item.id != id &&
-                    rowBounds[item.id]?.let { pointY >= it.top && pointY <= it.bottom } == true
-            }?.id
-        } else {
-            null
-        }
-        dropIndex = if (dropFolderId != null) {
-            null
-        } else {
-            dragSection.count { other ->
-                other != id && (rowBounds[other]?.center?.y ?: Float.MAX_VALUE) < pointY
-            }
-        }
-    }
-
-    fun startDrag(itemId: String, pinned: Boolean) {
-        val bounds = rowBounds[itemId] ?: return
-        val section = if (pinned) pinnedIds else tabIds
-        dragSection = section
-        dragPinned = pinned
-        dragStartCenter = bounds.center.y
-        // Slot heights stay fixed for the whole drag, so the preview never jumps.
-        val measured = section.mapNotNull { rowBounds[it]?.height }.filter { it > 0f }
-        val fallback = if (measured.isEmpty()) 0f else measured.sum() / measured.size
-        dragHeights = section.associateWith { id ->
-            rowBounds[id]?.height?.takeIf { it > 0f } ?: fallback
-        }
-        dragId = itemId
-        dragDelta = 0f
-        dropFolderId = null
-        dropIndex = null
-    }
-
-    fun moveDrag(dy: Float) {
         if (dragId == null) return
-        dragDelta += dy
+        if (dragDelta.getDistance() < slop && target?.section == dragFrom) return
+        val point = dragStart + dragDelta
+        // Over another space's box at the bottom.
+        val reach = with(density) { 12.dp.toPx() }
+        drop.hover = drop.bounds.entries.firstOrNull { (key, rect) ->
+            rect.inflate(reach).contains(point) && when {
+                key.startsWith("pc:") -> heldTab != null
+                else -> key != space.id && dragFrom != TabSection.ESSENTIALS
+            }
+        }?.key
+        if (drop.hover != null) {
+            target = null
+            return
+        }
+        // Only single tabs can be essentials, and folders only exist among pinned tabs.
+        val isFolder = heldItem is ZenSpaces.ZenItem.Folder ||
+            folders.any { it.id == dragId }
+        val isTab = heldTab != null
+        val room = isTab && (dragFrom == TabSection.ESSENTIALS || essentials.size < MAX_ESSENTIALS_SHOWN)
+        val inEssentials = room && shown("header") && when {
+            otherEssentials.isEmpty() && dragFrom != TabSection.ESSENTIALS ->
+                point.y < listTop + slotHeight && dragDelta.y < -slop
+            else -> point.y < headerBounds.bottom
+        }
+        if (inEssentials) {
+            target = DropTarget(TabSection.ESSENTIALS, grid.indexAt(point, otherEssentials.size, essentialsColumns))
+            return
+        }
+        val pastDivider = if (shown("normal-divider")) {
+            point.y > dividerBounds.center.y
+        } else {
+            val keys = listKeys()
+            keys.indexOf(listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key) > keys.indexOf("normal-divider")
+        }
+        target = if (pastDivider && normalTabsEnabled && !isFolder) {
+            DropTarget(TabSection.NORMAL, countAbove(otherTabs, point.y))
+        } else {
+            folderTarget(point.y) ?: DropTarget(TabSection.PINNED, countAbove(otherPinned, point.y))
+        }
+    }
+
+    fun startDrag(id: String, from: TabSection, center: Offset, folder: String? = null) {
+        dragFrom = from
+        dragFolder = folder
+        dragStart = center
+        dragDelta = Offset.Zero
+        dragId = id
+        // The origin is worked out from the arguments: the state above is read on the next pass.
+        val index = when {
+            folder != null -> folders.firstOrNull { it.id == folder }?.let { childIds(it).indexOf(id) } ?: 0
+            from == TabSection.ESSENTIALS -> essentials.indexOfFirst { it.id == id }
+            from == TabSection.PINNED -> space.pinned.indexOfFirst { it.id == id }
+            else -> space.tabs.indexOfFirst { it.id == id }
+        }
+        target = DropTarget(from, index.coerceAtLeast(0), folder)
+    }
+
+    fun moveDrag(delta: Offset) {
+        if (dragId == null) return
+        dragDelta += delta
         updateDrop()
+    }
+
+    fun drop(id: String, to: DropTarget) {
+        val folder = to.folder
+        val moved = to.section != dragFrom || folder != dragFolder || to.onHead || to.index != originIndex(id)
+        if (!moved) return
+        if (to.section == TabSection.ESSENTIALS) {
+            val order = otherEssentials.map { it.id }.toMutableList()
+            order.add(to.index.coerceIn(0, order.size), id)
+            if (dragFrom == TabSection.ESSENTIALS) {
+                onReorderEssential(id, order)
+            } else {
+                // Out of its folder first; the essentials write takes it from there.
+                if (dragFolder != null) onMoveNode(NodeMove(id, space.id, null, true, pinnedIds + id, pinnedIds.size))
+                onMakeEssential(id, order)
+            }
+            return
+        }
+        val ids = when {
+            folder != null -> folders.firstOrNull { it.id == folder }?.let { childIds(it) }.orEmpty()
+            to.section == TabSection.PINNED -> pinnedIds
+            else -> tabIds
+        }
+        onMoveNode(
+            NodeMove(
+                id = id,
+                spaceId = space.id,
+                folderId = folder,
+                pinned = to.section == TabSection.PINNED,
+                section = if (id in ids) ids else ids + id,
+                index = to.index,
+            ),
+        )
     }
 
     fun endDrag(commit: Boolean) {
         val id = dragId ?: return
-        if (commit) {
-            val folderId = dropFolderId
-            val slot = dropIndex
-            if (folderId != null && dragPinned) {
-                val dragged = space.pinned.firstOrNull { it.id == id }
-                if (dragged is ZenSpaces.ZenItem.Tab) onMoveTab(dragged.tab.id, folderId)
-            } else if (slot != null) {
-                // Where the row rests now, counted without itself.
-                val currentSlot = dragSection.count { other ->
-                    other != id && (rowBounds[other]?.center?.y ?: Float.MAX_VALUE) < dragStartCenter
-                }
-                if (slot != currentSlot) onReorderTabTo(id, dragSection, slot)
-            }
+        val to = target
+        val hover = drop.hover
+        val other = spaces.firstOrNull { it.id == hover }
+        val sent = heldTab
+        if (commit && hover != null && hover.startsWith("pc:") && sent != null) {
+            // A copy goes to Firefox; the tab stays in Zen.
+            onSendTab(hover.removePrefix("pc:"), sent)
+        } else if (commit && other != null) {
+            // To the end of the same section of that space.
+            val pinned = dragFrom != TabSection.NORMAL
+            val ids = (if (pinned) other.pinned else other.tabs).map { it.id }
+            onMoveNode(NodeMove(id, other.id, null, pinned, ids + id, ids.size))
+        } else if (commit && to != null) {
+            drop(id, to)
         }
         dragId = null
-        dragDelta = 0f
-        dropFolderId = null
-        dropIndex = null
+        dragFolder = null
+        drop.hover = null
+        dragDelta = Offset.Zero
+        target = null
     }
-    // Where a row moves while a drag previews the drop: the dragged row leaves
-    // its slot and takes the drop slot, so every row between the two moves one
-    // slot the other way. Slots sum the measured row heights, so no gap opens.
-    fun previewShift(itemId: String): Float {
-        val draggedId = dragId ?: return 0f
-        val slot = dropIndex ?: return 0f
-        if (itemId == draggedId) return 0f
-        val section = dragSection
-        val heights = dragHeights
-        val at = section.indexOf(itemId)
-        if (at < 0 || draggedId !in section || heights.isEmpty()) return 0f
-        val order = section.toMutableList().apply {
-            remove(draggedId)
-            add(slot.coerceIn(0, size), draggedId)
+
+    // Near the top or bottom edge the list scrolls under the held tab, faster the closer it is.
+    val redrop by rememberUpdatedState({ updateDrop() })
+    LaunchedEffect(dragId) {
+        if (dragId == null) return@LaunchedEffect
+        val edge = with(density) { 72.dp.toPx() }
+        while (true) {
+            withFrameNanos { }
+            val y = dragStart.y + dragDelta.y
+            val over = when {
+                drop.hover != null -> 0f
+                y < listTop + edge && dragDelta.y < -slop -> y - (listTop + edge)
+                y > listBottom - edge && dragDelta.y > slop -> y - (listBottom - edge)
+                else -> 0f
+            }
+            if (over != 0f && listState.scrollBy(over.coerceIn(-edge, edge) * 0.2f) != 0f) redrop()
         }
-        val movedTo = order.indexOf(itemId)
-        var oldTop = 0f
-        for (i in 0 until at) oldTop += heights[section[i]] ?: 0f
-        var newTop = 0f
-        for (i in 0 until movedTo) newTop += heights[order[i]] ?: 0f
-        return newTop - oldTop
+    }
+
+    /**
+     * The held row takes no room and is not drawn; the page draws a copy under
+     * the finger. It stays composed, even scrolled away, so its gesture lives on.
+     */
+    @Composable
+    fun heldRow(): Modifier {
+        val pinnable = LocalPinnableContainer.current
+        DisposableEffect(pinnable) {
+            val pin = pinnable?.pin()
+            onDispose { pin?.release() }
+        }
+        return Modifier
+            .graphicsLayer { alpha = 0f }
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, 0) { placeable.place(0, 0) }
+            }
+    }
+
+    @Composable
+    fun heldRowPin() {
+        val pinnable = LocalPinnableContainer.current
+        DisposableEffect(pinnable) {
+            val pin = pinnable?.pin()
+            onDispose { pin?.release() }
+        }
+    }
+
+    fun hooks(id: String, from: TabSection, folder: String? = null) = DragHooks(
+        onStart = { rowBounds[if (id in folders.map { it.id }) "head:$id" else id]?.let { startDrag(id, from, it.center, folder) } },
+        onDrag = { moveDrag(it) },
+        onEnd = { endDrag(commit = true) },
+        onCancel = { endDrag(commit = false) },
+    )
+
+    val folderDrag = FolderDrag(
+        slotFolderId = target?.takeUnless { it.onHead }?.folder,
+        slotIndex = target?.index ?: 0,
+        highlightId = target?.takeIf { it.onHead }?.folder,
+        heldId = dragId,
+        place = { key ->
+            when {
+                key == dragId -> heldRow()
+                else -> Modifier.onGloballyPositioned { rowBounds[key] = it.boundsInRoot() }
+            }
+        },
+        folderHooks = { id ->
+            val parent = folders.firstOrNull { f -> f.subfolders.orEmpty().any { it.id == id } }?.id
+            hooks(id, TabSection.PINNED, parent)
+        },
+        tabHooks = { id, folder -> hooks(id, TabSection.PINNED, folder) },
+        slot = {
+            DropSlot(
+                "Pin tab",
+                Modifier.padding(vertical = ZenSidebar.RowGap).fillMaxWidth().heightIn(min = ZenSidebar.RowMinHeight),
+            )
+        },
+    )
+
+    fun LazyListScope.slot(section: TabSection) {
+        item(key = "slot-$section") {
+            DropSlot(
+                when {
+                    section == TabSection.PINNED -> "Pin tab"
+                    dragFrom == TabSection.NORMAL -> "Move tab"
+                    else -> "Unpin tab"
+                },
+                Modifier
+                    .animateItem()
+                    .padding(horizontal = ZenSidebar.RowInset, vertical = ZenSidebar.RowGap)
+                    .fillMaxWidth()
+                    .heightIn(min = ZenSidebar.RowMinHeight),
+            )
+        }
+    }
+
+    /** [items] with the box put where the held tab would land. */
+    fun LazyListScope.section(
+        section: TabSection,
+        items: List<ZenSpaces.ZenItem>,
+        row: @Composable LazyItemScope.(ZenSpaces.ZenItem) -> Unit,
+    ) {
+        var place = 0
+        for (item in items) {
+            val held = item.id == dragId
+            if (!held) {
+                if (showsSlot(section) && slotIndex(section) == place) slot(section)
+                place++
+            }
+            item(key = item.id) { row(item) }
+        }
+        if (showsSlot(section) && slotIndex(section) >= place) slot(section)
     }
     // Null at either end of a section, which hides that menu item.
     fun shift(section: List<String>, id: String, delta: Int): (() -> Unit)? =
@@ -233,7 +510,12 @@ internal fun SpacePageView(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .onGloballyPositioned { node[0] = it }
+                .onGloballyPositioned {
+                    node[0] = it
+                    listTop = it.boundsInRoot().top
+                    listBottom = it.boundsInRoot().bottom
+                    rootLeft = it.boundsInRoot().left
+                }
                 .pointerInput(space.id, spaces, swipeThresholdPx) {
                     awaitEachGesture {
                         // A fast swipe can start on the page that is still sliding
@@ -318,191 +600,158 @@ internal fun SpacePageView(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = if (dragId != null) 80.dp else 10.dp),
         ) {
-            item(key = "header") { header() }
-            for (item in space.pinned) {
+            item(key = "header") {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { headerBounds = it.boundsInRoot() },
+                ) {
+                    if (dragFrom == TabSection.ESSENTIALS && dragId != null) heldRowPin()
+                    EssentialsGrid(
+                        tabs = essentials,
+                        geometry = grid,
+                        columns = essentialsColumns,
+                        onOpenUrl = onOpenUrl,
+                        onRenameTab = onRenameTab,
+                        dragId = dragId.takeIf { dragFrom == TabSection.ESSENTIALS },
+                        point = dragStart + dragDelta,
+                        slot = if (showsSlot(TabSection.ESSENTIALS)) {
+                            slotIndex(TabSection.ESSENTIALS).coerceAtMost(otherEssentials.size)
+                        } else {
+                            null
+                        },
+                        onDragStart = { id, center -> startDrag(id, TabSection.ESSENTIALS, center) },
+                        onDrag = { moveDrag(it) },
+                        onDragEnd = { endDrag(commit = it) },
+                    )
+                }
+            }
+            section(TabSection.PINNED, space.pinned) { item ->
+                val held = item.id == dragId
+                val place = if (held) {
+                    heldRow()
+                } else {
+                    Modifier.animateItem().onGloballyPositioned { rowBounds[item.id] = it.boundsInRoot() }
+                }
                 when (item) {
-                    is ZenSpaces.ZenItem.Tab -> {
-                        item(key = item.id) {
-                            val dragging = dragId == item.id
-                            val shift by animateFloatAsState(
-                                targetValue = previewShift(item.id),
-                                label = "tabShift",
-                            )
-                            TabRow(
-                                tab = item.tab,
-                                deletable = true,
-                                highlighted = dragging,
-                                modifier = Modifier
-                                    .padding(horizontal = ZenSidebar.RowInset)
-                                    .zIndex(if (dragging) 10f else 0f)
-                                    .onGloballyPositioned {
-                                        if (dragId != item.id) rowBounds[item.id] = it.boundsInRoot()
-                                    }
-                                    .graphicsLayer {
-                                        translationY = if (dragging) dragDelta else shift
-                                    },
-                                currentFolderId = null,
-                                spaceName = moveSpaceName,
-                                moveFolders = moveFolders,
-                                onMoveUp = shift(pinnedIds, item.id, -1),
-                                onMoveDown = shift(pinnedIds, item.id, 1),
-                                onNewFolder = { name -> onCreateFolder(item.tab.id, name) },
-                                onDragStart = { startDrag(item.id, pinned = true) },
-                                onDrag = { dy -> moveDrag(dy) },
-                                onDragEnd = { endDrag(commit = true) },
-                                onDragCancel = { endDrag(commit = false) },
-                                onDelete = { onDeleteTab(item.id) },
-                                onRename = { label -> onRenameTab(item.tab.id, label) },
-                                onMove = { folderId -> onMoveTab(item.tab.id, folderId) },
-                                onOpenUrl = onOpenUrl,
-                            )
-                        }
-                    }
-
-                    is ZenSpaces.ZenItem.Folder -> {
-                        item(key = item.id) {
-                            val shift by animateFloatAsState(
-                                targetValue = previewShift(item.id),
-                                label = "folderShift",
-                            )
-                            FolderBlock(
-                                folder = item.folder,
-                                onDeleteTab = onDeleteTab,
-                                onRenameTab = onRenameTab,
-                                onMoveTab = onMoveTab,
-                                spaceName = moveSpaceName,
-                                moveFolders = moveFolders,
-                                onOpenUrl = onOpenUrl,
-                                modifier = Modifier
-                                    .padding(horizontal = ZenSidebar.RowInset)
-                                    .onGloballyPositioned { rowBounds[item.id] = it.boundsInRoot() }
-                                    .graphicsLayer { translationY = shift },
-                                accent = folderAccent,
-                                highlighted = dropFolderId == item.id,
-                                onRenameFolder = onRenameFolder,
-                                onUnpackFolder = onUnpackFolder,
-                                onDeleteFolder = onDeleteFolder,
-                            )
-                        }
-                    }
-
-                    is ZenSpaces.ZenItem.Split -> {
-                        item(key = item.id) {
-                            val shift by animateFloatAsState(
-                                targetValue = previewShift(item.id),
-                                label = "splitShift",
-                            )
-                            SplitRow(
-                                split = item.split,
-                                modifier = Modifier
-                                    .padding(horizontal = ZenSidebar.RowInset)
-                                    .graphicsLayer { translationY = shift }
-                                    .onGloballyPositioned { rowBounds[item.id] = it.boundsInRoot() },
-                                onDelete = { onDeleteTab(item.id) },
-                                onOpenUrl = onOpenUrl,
-                            )
-                        }
-                    }
+                    is ZenSpaces.ZenItem.Tab -> TabRow(
+                        tab = item.tab,
+                        deletable = true,
+                        highlighted = held,
+                        modifier = place.padding(horizontal = ZenSidebar.RowInset),
+                        currentFolderId = null,
+                        spaceName = moveSpaceName,
+                        moveFolders = moveFolders,
+                        onMoveUp = shift(pinnedIds, item.id, -1),
+                        onMoveDown = shift(pinnedIds, item.id, 1),
+                        onNewFolder = { name -> onCreateFolder(item.tab.id, name) },
+                        onDragStart = {
+                            rowBounds[item.id]?.let { startDrag(item.id, TabSection.PINNED, it.center) }
+                        },
+                        onDrag = { moveDrag(it) },
+                        onDragEnd = { endDrag(commit = true) },
+                        onDragCancel = { endDrag(commit = false) },
+                        onDelete = { onDeleteTab(item.id) },
+                        onRename = { label -> onRenameTab(item.tab.id, label) },
+                        onMove = { folderId -> onMoveTab(item.tab.id, folderId) },
+                        onOpenUrl = onOpenUrl,
+                    )
+                    is ZenSpaces.ZenItem.Folder -> FolderBlock(
+                        folder = item.folder,
+                        onDeleteTab = onDeleteTab,
+                        onRenameTab = onRenameTab,
+                        onMoveTab = onMoveTab,
+                        spaceName = moveSpaceName,
+                        moveFolders = moveFolders,
+                        onOpenUrl = onOpenUrl,
+                        modifier = place.padding(horizontal = ZenSidebar.RowInset),
+                        accent = folderAccent,
+                        drag = folderDrag,
+                        onRenameFolder = onRenameFolder,
+                        onUnpackFolder = onUnpackFolder,
+                        onDeleteFolder = onDeleteFolder,
+                    )
+                    is ZenSpaces.ZenItem.Split -> SplitRow(
+                        split = item.split,
+                        modifier = place.padding(horizontal = ZenSidebar.RowInset),
+                        onDelete = { onDeleteTab(item.id) },
+                        onOpenUrl = onOpenUrl,
+                        drag = hooks(item.id, TabSection.PINNED),
+                    )
                 }
             }
 
-            // Normal (unpinned) tabs synced via the desktop opt-in
-            // `zen.spaces-sync.normal-tabs`, separated from pinned by a divider.
-            if (space.tabs.isNotEmpty()) {
-                if (space.pinned.isNotEmpty()) {
-                    item(key = "normal-divider") {
-                        // Ink-based (not `outlineVariant`): adapts to light/dark
-                        // spaces and stays visible on dark gradients. 1dp at 35%
-                        // ink so the pinned / normal section break reads.
-                        HorizontalDivider(
-                            color = LocalZenColors.current.ink.copy(alpha = 0.35f),
-                            thickness = 1.dp,
-                            modifier = Modifier.padding(horizontal = ZenSidebar.RowInset + ZenSidebar.RowContentStart, vertical = 8.dp),
-                        )
-                    }
-                }
-                for (item in space.tabs) {
-                    when (item) {
-                        is ZenSpaces.ZenItem.Tab -> {
-                            item(key = item.id) {
-                                val dragging = dragId == item.id
-                                val shift by animateFloatAsState(
-                                    targetValue = previewShift(item.id),
-                                    label = "tabShift",
-                                )
-                                TabRow(
-                                    tab = item.tab,
-                                    deletable = true,
-                                    highlighted = dragging,
-                                    modifier = Modifier
-                                        .padding(horizontal = ZenSidebar.RowInset)
-                                        .zIndex(if (dragging) 10f else 0f)
-                                        .onGloballyPositioned {
-                                            if (dragId != item.id) rowBounds[item.id] = it.boundsInRoot()
-                                        }
-                                        .graphicsLayer {
-                                            translationY = if (dragging) dragDelta else shift
-                                        },
-                                    isNormalTab = true,
-                                    onMoveUp = shift(tabIds, item.id, -1),
-                                    onMoveDown = shift(tabIds, item.id, 1),
-                                    onDragStart = { startDrag(item.id, pinned = false) },
-                                    onDrag = { dy -> moveDrag(dy) },
-                                    onDragEnd = { endDrag(commit = true) },
-                                    onDragCancel = { endDrag(commit = false) },
-                                    onDelete = { onDeleteTab(item.id) },
-                                    onRename = { label -> onRenameTab(item.tab.id, label) },
-                                    onPin = { onPinTab(item.tab.id) },
-                                    onOpenUrl = onOpenUrl,
-                                )
-                            }
-                        }
-
-                        is ZenSpaces.ZenItem.Split -> {
-                            item(key = item.id) {
-                                val shift by animateFloatAsState(
-                                    targetValue = previewShift(item.id),
-                                    label = "splitShift",
-                                )
-                                SplitRow(
-                                    split = item.split,
-                                    modifier = Modifier
-                                        .padding(horizontal = ZenSidebar.RowInset)
-                                        .graphicsLayer { translationY = shift }
-                                        .onGloballyPositioned { rowBounds[item.id] = it.boundsInRoot() },
-                                    onDelete = { onDeleteTab(item.id) },
-                                    onOpenUrl = onOpenUrl,
-                                )
-                            }
-                        }
-
-                        is ZenSpaces.ZenItem.Folder -> {
-                            item(key = item.id) {
-                                FolderBlock(
-                                    folder = item.folder,
-                                    onDeleteTab = onDeleteTab,
-                                    onRenameTab = onRenameTab,
-                                    onMoveTab = onMoveTab,
-                                    spaceName = moveSpaceName,
-                                    moveFolders = moveFolders,
-                                    onOpenUrl = onOpenUrl,
-                                    modifier = Modifier
-                                        .padding(horizontal = ZenSidebar.RowInset)
-                                        .onGloballyPositioned { rowBounds[item.id] = it.boundsInRoot() },
-                                    accent = folderAccent,
-                                    onRenameFolder = onRenameFolder,
-                                    onUnpackFolder = onUnpackFolder,
-                                    onDeleteFolder = onDeleteFolder,
-                                )
-                            }
-                        }
-                    }
+            // Between pinned and regular tabs. Shown during a drag even with one side empty,
+            // as it is the line a tab crosses to be pinned or unpinned.
+            if ((space.pinned.isNotEmpty() && space.tabs.isNotEmpty()) || dragId != null) {
+                item(key = "normal-divider") {
+                    // Ink-based (not `outlineVariant`): adapts to light/dark
+                    // spaces and stays visible on dark gradients.
+                    HorizontalDivider(
+                        color = LocalZenColors.current.ink.copy(alpha = 0.35f),
+                        thickness = 1.dp,
+                        modifier = Modifier
+                            .animateItem()
+                            .onGloballyPositioned { dividerBounds = it.boundsInRoot() }
+                            .padding(horizontal = ZenSidebar.RowInset + ZenSidebar.RowContentStart, vertical = 8.dp),
+                    )
                 }
             }
 
-            if (space.pinned.isEmpty() && space.tabs.isEmpty()) {
+            section(TabSection.NORMAL, space.tabs) { item ->
+                val held = item.id == dragId
+                val place = if (held) {
+                    heldRow()
+                } else {
+                    Modifier.animateItem().onGloballyPositioned { rowBounds[item.id] = it.boundsInRoot() }
+                }
+                when (item) {
+                    is ZenSpaces.ZenItem.Tab -> TabRow(
+                        tab = item.tab,
+                        deletable = true,
+                        highlighted = held,
+                        modifier = place.padding(horizontal = ZenSidebar.RowInset),
+                        isNormalTab = true,
+                        onMoveUp = shift(tabIds, item.id, -1),
+                        onMoveDown = shift(tabIds, item.id, 1),
+                        onDragStart = {
+                            rowBounds[item.id]?.let { startDrag(item.id, TabSection.NORMAL, it.center) }
+                        },
+                        onDrag = { moveDrag(it) },
+                        onDragEnd = { endDrag(commit = true) },
+                        onDragCancel = { endDrag(commit = false) },
+                        onDelete = { onDeleteTab(item.id) },
+                        onRename = { label -> onRenameTab(item.tab.id, label) },
+                        onPin = { onPinTab(item.tab.id) },
+                        onOpenUrl = onOpenUrl,
+                    )
+                    is ZenSpaces.ZenItem.Split -> SplitRow(
+                        split = item.split,
+                        modifier = place.padding(horizontal = ZenSidebar.RowInset),
+                        onDelete = { onDeleteTab(item.id) },
+                        onOpenUrl = onOpenUrl,
+                        drag = hooks(item.id, TabSection.NORMAL),
+                    )
+                    is ZenSpaces.ZenItem.Folder -> FolderBlock(
+                        folder = item.folder,
+                        onDeleteTab = onDeleteTab,
+                        onRenameTab = onRenameTab,
+                        onMoveTab = onMoveTab,
+                        spaceName = moveSpaceName,
+                        moveFolders = moveFolders,
+                        onOpenUrl = onOpenUrl,
+                        modifier = place.padding(horizontal = ZenSidebar.RowInset),
+                        accent = folderAccent,
+                        onRenameFolder = onRenameFolder,
+                        onUnpackFolder = onUnpackFolder,
+                        onDeleteFolder = onDeleteFolder,
+                    )
+                }
+            }
+
+            if (space.pinned.isEmpty() && space.tabs.isEmpty() && dragId == null) {
                 item {
                     Text(
                         stringResource(R.string.tabs_empty),
@@ -513,6 +762,42 @@ internal fun SpacePageView(
                             .padding(top = 12.dp),
                     )
                 }
+            }
+        }
+
+        // The held item, drawn over everything so no folder or list edge clips it.
+        if (dragId != null) {
+            val half = with(density) { 24.dp.toPx() }
+            val place = Modifier.offset {
+                IntOffset(dragDelta.x.roundToInt(), (dragStart.y + dragDelta.y - listTop - half).roundToInt())
+            }
+            val folder = heldFolder
+            val split = (heldItem as? ZenSpaces.ZenItem.Split)?.split
+            when {
+                essentialTab != null -> ZenTabIcon(
+                    essentialTab,
+                    32.dp,
+                    Modifier.offset {
+                        IntOffset(
+                            (dragStart.x + dragDelta.x - rootLeft - half * 2 / 3).roundToInt(),
+                            (dragStart.y + dragDelta.y - listTop - half * 2 / 3).roundToInt(),
+                        )
+                    },
+                )
+                heldTab != null -> TabRow(
+                    tab = heldTab,
+                    deletable = false,
+                    highlighted = true,
+                    modifier = place.padding(horizontal = ZenSidebar.RowInset),
+                )
+                folder != null -> FolderBlock(
+                    folder = folder,
+                    onDeleteTab = {},
+                    accent = folderAccent,
+                    highlighted = true,
+                    modifier = place.padding(horizontal = ZenSidebar.RowInset),
+                )
+                split != null -> SplitRow(split = split, modifier = place.padding(horizontal = ZenSidebar.RowInset))
             }
         }
 
@@ -545,3 +830,17 @@ internal fun SpacePageView(
     }
     }
 }
+
+private enum class TabSection { ESSENTIALS, PINNED, NORMAL }
+
+private data class DropTarget(
+    val section: TabSection,
+    val index: Int,
+    /** A folder in the pinned section, with [index] among its contents. */
+    val folder: String? = null,
+    /** On the folder's own row: it goes in at the end, and the row lights up. */
+    val onHead: Boolean = false,
+)
+
+/** Zen's default limit per container; the write refuses more. */
+private const val MAX_ESSENTIALS_SHOWN = 12

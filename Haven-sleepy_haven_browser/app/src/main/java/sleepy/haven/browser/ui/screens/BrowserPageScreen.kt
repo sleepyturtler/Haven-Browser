@@ -1,5 +1,10 @@
 package sleepy.haven.browser.ui.screens
 
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.platform.LocalLayoutDirection
 import sleepy.haven.browser.R
 import sleepy.haven.browser.engine.ext.HavenCore
 import sleepy.haven.browser.BuildConfig
@@ -102,6 +107,7 @@ import sleepy.haven.browser.ui.components.openURLExternally
 import sleepy.haven.browser.ui.components.rememberIsDefaultBrowser
 import sleepy.haven.browser.ui.theme.LocalZenColors
 import sleepy.haven.browser.ui.theme.ZenTheme
+import sleepy.haven.browser.ui.motion.backSwipeLeave
 import sleepy.haven.browser.ui.motion.rememberReducedMotion
 import sleepy.haven.browser.util.Haptics
 import kotlin.math.abs
@@ -149,6 +155,8 @@ internal fun BrowserPageScreen(
     pageCount: Int,
     onNewPage: () -> Unit,
     showNewTabPage: Boolean,
+    /** How far the system back swipe has pulled the new tab page down. */
+    newTabBackProgress: () -> Float = { 0f },
     newTabPagePrivate: Boolean,
     onToggleNewTabPrivate: () -> Unit,
     onOpenNewTabTarget: (String) -> Unit,
@@ -191,7 +199,6 @@ internal fun BrowserPageScreen(
     // state for its first frames, and the bar would show that page's colors.
     val state by key(session.id) { viewModel.state.collectAsState() }
     sleepy.haven.browser.ai.AiSheet(viewModel, state.currentUrl, session.isPrivate)
-    BackHandler(enabled = state.menuExpanded) { viewModel.collapseMenu() }
     // The browser's downloads, not this page's: a popup that started a file
     // may be gone while the capsule still reports it here.
     val downloadTasks by BrowserDownloadCentre.tasks.collectAsState()
@@ -385,17 +392,20 @@ internal fun BrowserPageScreen(
     // While elements are being removed the page's own bar sits at the bottom, so the browser's bar is out of its way.
     val zappingSession by HavenCore.zapping.collectAsState()
     val zapping = zappingSession != null && zappingSession == session.gecko?.session
-    val barVisible = !zapping && (!barHidden ||
-        state.isAddressFocused ||
-        state.menuExpanded ||
-        state.showPinBanner ||
-        state.notice != null ||
-        downloadTasks.isNotEmpty() ||
-        state.findVisible ||
-        loginVisible ||
-        state.readerArticle != null ||
-        state.pageError != null ||
-        keepBarVisibleForMenuExit)
+    // Turned on its side there is no address bar: the layer only comes up for what
+    // was asked for (the composer, the menu, find in page, saved logins).
+    val barCalledFor = state.isAddressFocused || state.menuExpanded || state.findVisible ||
+        loginVisible || keepBarVisibleForMenuExit
+    val barVisible = !zapping && if (sideways()) {
+        barCalledFor
+    } else {
+        !barHidden || barCalledFor ||
+            state.showPinBanner ||
+            state.notice != null ||
+            downloadTasks.isNotEmpty() ||
+            state.readerArticle != null ||
+            state.pageError != null
+    }
 
     // The page's color as-is, so the browser starts on the app's paper; the
     // plates that sit on it are nudged a touch for contrast.
@@ -429,13 +439,18 @@ internal fun BrowserPageScreen(
     }
 
     val navigationBarInset = dockNavigationInset()
+    val sideways = sideways()
     val collapsedBarHeight = CollapsedBarHeightBase + barBottomGap(navigationBarInset)
+    // The side dock and whatever the system keeps on that edge (navigation bar, camera).
+    val sideInset = WindowInsets.safeDrawing.asPaddingValues().calculateRightPadding(LocalLayoutDirection.current)
+    val sideDock = if (sideways) DockSide + DockInset * 2 + sideInset else 0.dp
     val reservedBottom by animateDpAsState(
-        targetValue = if (barVisible) collapsedBarHeight else 0.dp,
-        // When the bar tucks away the page must take the space in one step.
-        // Animating it made the web view grow in slices, with a band of empty
-        // bar background left over below it the whole time.
-        animationSpec = if (barVisible) tween(durationMillis = 180) else snap(),
+        targetValue = if (barVisible && !sideways) collapsedBarHeight else 0.dp,
+        // The page takes its space in one step, both ways. Animating it resized
+        // the web view on every frame of the move — the slowest work on the
+        // screen, and what made the bar's comings and goings stutter. The bar
+        // still slides on its own layer over the space already made for it.
+        animationSpec = snap(),
         label = "barReserve",
     )
 
@@ -575,7 +590,7 @@ internal fun BrowserPageScreen(
                 choices.dismiss()
             }
             val ridesKeyboard = state.isAddressFocused || state.findVisible || loginVisible || keyboardCarriesBar
-            Column(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(end = sideDock)) {
             // Page pane: the page ends where the collapsed bar begins. The open
             // menu draws over the page instead of pushing it up.
             Box(
@@ -734,16 +749,60 @@ internal fun BrowserPageScreen(
                 )
             }
 
+            if (sideways && !state.isAddressFocused) {
+                ZenTheme(darkTheme = barIsDark, oledBlack = LocalZenColors.current.isOled, systemInk = session.isPrivate) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterEnd)
+                            .zIndex(6f)
+                            .fillMaxHeight()
+                            .width(sideDock)
+                            .background(LocalZenColors.current.background)
+                            .padding(end = sideInset)
+                            .statusBarsPadding()
+                            .navigationBarsPadding(),
+                    ) {
+                        Dock(
+                            menuOpen = state.menuExpanded,
+                            ink = LocalZenColors.current.ink,
+                            pageCount = pageCount,
+                            newTabPageOpen = showNewTabPage,
+                            onOpenPages = {
+                                if (showNewTabPage) onDismissNewTabPage()
+                                onOpenOverview()
+                            },
+                            onNewPage = onNewPage,
+                            onToggleMenu = {
+                                if (showNewTabPage) onDismissNewTabPage()
+                                if (state.menuExpanded) viewModel.collapseMenu() else viewModel.toggleMenu()
+                            },
+                        )
+                    }
+                }
+            }
+
             AnimatedVisibility(
                 visible = barVisible,
-                enter = slideInVertically(initialOffsetY = { it }),
-                exit = slideOutVertically(targetOffsetY = { it }),
+                // Only this layer moves: a short move with no layout behind it.
+                enter = if (reducedMotion) {
+                    fadeIn(tween(1))
+                } else {
+                    slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it }
+                },
+                exit = if (reducedMotion) {
+                    fadeOut(tween(1))
+                } else {
+                    slideOutVertically(tween(140, easing = FastOutSlowInEasing)) { it }
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(
                         if (newTabPageVisibility.currentState || newTabPageVisibility.targetState) 6f else 0f,
                     )
                     .graphicsLayer { alpha = chromeAlpha() }
+                    // The menu, find and logins stop short of the side dock.
+                    // The composer has the dock hidden, so it keeps the full width.
+                    .padding(end = if (state.isAddressFocused) 0.dp else sideDock)
                     // Only the address composer rides the keyboard. A page
                     // field must not push the whole bar up into the page.
                     .then(if (ridesKeyboard) Modifier.imePadding() else Modifier),
@@ -768,6 +827,8 @@ internal fun BrowserPageScreen(
                         canReturnToOpener = pages.canReturnToOpener(session.id),
                         onReturnToOpener = { pages.close(session.id) },
                         swipe = swipe,
+                        menuBackEnabled = state.menuExpanded,
+                        onMenuBack = viewModel::collapseMenu,
                         effectiveUrl = effectiveUrl,
                         addressText = state.addressText,
                         onAddressTextChange = viewModel::onAddressTextChange,
@@ -978,8 +1039,9 @@ internal fun BrowserPageScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .padding(bottom = reservedBottom)
-                    .zIndex(5f),
+                    .padding(bottom = reservedBottom, end = sideDock)
+                    .zIndex(5f)
+                    .backSwipeLeave(newTabBackProgress),
                 enter = newTabSheetEnter,
                 exit = newTabSheetExit,
             ) {

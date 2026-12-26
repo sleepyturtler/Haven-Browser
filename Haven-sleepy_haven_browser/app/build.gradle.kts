@@ -33,11 +33,11 @@ android {
         applicationId = "sleepy.haven.browser"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.1.4"
+        versionCode = 18
+        versionName = "0.2.0"
         // Shown at the bottom of Settings. Change both with every build handed over.
-        buildConfigField("int", "BUILD_NUMBER", "70")
-        buildConfigField("String", "BUILD_DATE", "\"2026-12-25\"")
+        buildConfigField("int", "BUILD_NUMBER", "80")
+        buildConfigField("String", "BUILD_DATE", "\"2026-12-26\"")
         vectorDrawables { useSupportLibrary = true }
         // GeckoView ships a large native library per ABI: build only the ones listed.
         ndk { abiFilters += geckoViewAbis }

@@ -67,6 +67,9 @@ import sleepy.haven.browser.data.BlockCategory
 import sleepy.haven.browser.data.ContentBlockingSettings
 import sleepy.haven.browser.ui.browser.BlockingCard
 import sleepy.haven.browser.ui.browser.MiniBrowserViewModel
+import sleepy.haven.browser.ui.motion.BackSwipeHandler
+import sleepy.haven.browser.ui.motion.backSwipeLeave
+import sleepy.haven.browser.ui.motion.rememberBackSwipeState
 import sleepy.haven.browser.ui.motion.rememberReducedMotion
 import sleepy.haven.browser.ui.sheets.title
 import sleepy.haven.browser.ui.theme.LocalZenColors
@@ -158,6 +161,9 @@ internal fun MiniBrowserBar(
     canReturnToOpener: Boolean,
     onReturnToOpener: () -> Unit,
     swipe: PageSwipe,
+    /** The menu is open: the system back swipe pulls it down and closes it. */
+    menuBackEnabled: Boolean = false,
+    onMenuBack: () -> Unit = {},
     effectiveUrl: String,
     addressText: TextFieldValue,
     onAddressTextChange: (TextFieldValue) -> Unit,
@@ -217,6 +223,8 @@ internal fun MiniBrowserBar(
     val isCurrentPagePinned = pinnedPages.any { it.url == effectiveUrl }
 
     val reducedMotion = rememberReducedMotion()
+    // The back swipe pulls the menu down; let go and it closes.
+    val menuBack = rememberBackSwipeState()
     // On a tablet or an unfolded foldable the controls keep to a centred
     // column; the bar's background strip still runs from edge to edge.
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -247,7 +255,10 @@ internal fun MiniBrowserBar(
             visible = state.menuExpanded,
             // Shares the column with the bar, which is measured first, so a
             // tall menu scrolls instead of pushing the bar off the screen.
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier
+                .weight(1f, fill = false)
+                // The back swipe shrinks it and brings it down over the bar.
+                .backSwipeLeave(menuBack.progress),
             enter = if (reducedMotion) {
                 fadeIn(tween(1))
             } else {
@@ -464,7 +475,7 @@ internal fun MiniBrowserBar(
                         siteSearch = state.siteSearch,
                         onClearSiteSearch = viewModel::clearSiteSearch,
                     )
-                } else {
+                } else if (!sideways()) {
                     SwipeableNavBar(swipe = swipe) {
                         NavBar(
                             canGoBack = state.canGoBack || canReturnToOpener,
@@ -490,6 +501,7 @@ internal fun MiniBrowserBar(
 
             val navigationInset = dockNavigationInset()
             val keyboard = WindowInsets.ime
+            val sideways = sideways()
             val dockAlpha by animateFloatAsState(
                 targetValue = if (state.isAddressFocused) 0f else 1f,
                 animationSpec = tween(BarMorphMs),
@@ -499,11 +511,12 @@ internal fun MiniBrowserBar(
             // uses it up as it rises, so the bar holds its place until the keys
             // reach it and goes up in one move, never down first. Once it rides
             // them, only a small gap keeps the row off the keys.
-            val dockVisible = dockAlpha > 0f
+            // Sideways the dock stands at the right edge, drawn by the page screen.
+            val dockVisible = dockAlpha > 0f && !sideways()
             Box(
                 Modifier.layout { measurable, constraints ->
                     val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-                    val resting = (DockSide + RowGap + barBottomGap(navigationInset)).roundToPx()
+                    val resting = ((if (sideways) 0.dp else DockSide + RowGap) + barBottomGap(navigationInset)).roundToPx()
                     val lifted = if (ridesKeyboard) keyboard.getBottom(this) else 0
                     val height = if (lifted > 0) maxOf(resting - lifted, 8.dp.roundToPx()) else resting
                     layout(constraints.maxWidth, height) { placeable.place(0, 0) }
@@ -528,6 +541,9 @@ internal fun MiniBrowserBar(
             }
         }
     }
+    // Last in the bar, so while the menu is open the system swipe comes here
+    // before the page's own Back.
+    BackSwipeHandler(state = menuBack, enabled = menuBackEnabled, onBack = onMenuBack)
 }
 }
 
@@ -575,6 +591,7 @@ internal fun MiniBrowserBarPicture(
             onOpenPages = {},
             onNewPage = {},
             onToggleMenu = {},
+            vertical = false,
         )
     }
 }

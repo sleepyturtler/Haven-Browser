@@ -12,7 +12,7 @@ import sleepy.haven.browser.data.AccountStore
  * collections). Zen computers are left out: their tabs already come through Zen's spaces.
  */
 object DeviceTabsService {
-    data class Tab(val title: String, val url: String, val groupId: String, val iconURL: String? = null)
+    data class Tab(val title: String, val url: String, val groupId: String, val iconURL: String? = null, val pinned: Boolean = false)
 
     data class Group(val name: String, val color: String, val collapsed: Boolean)
 
@@ -70,7 +70,10 @@ object DeviceTabsService {
                 val url = tab.optJSONArray("urlHistory")?.optString(0).orEmpty()
                 if (!url.startsWith("http://") && !url.startsWith("https://")) return@mapNotNull null
                 val icon = tab.optString("icon").takeIf { it.startsWith("https://") || it.startsWith("http://") }
-                Tab(tab.optString("title").ifEmpty { url }, url, tab.optString("tabGroupId"), icon)
+                Tab(
+                    tab.optString("title").ifEmpty { url }, url, tab.optString("tabGroupId"), icon,
+                    pinned = tab.optBoolean("pinned"),
+                )
             }
         val groups = HashMap<String, Group>()
         record.optJSONObject("tabGroups")?.let { all ->

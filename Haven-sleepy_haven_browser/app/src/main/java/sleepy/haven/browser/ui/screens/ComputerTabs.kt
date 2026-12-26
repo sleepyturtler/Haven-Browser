@@ -1,5 +1,35 @@
 package sleepy.haven.browser.ui.screens
 
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import sleepy.haven.browser.ui.components.DropSlot
+import sleepy.haven.browser.ui.components.holdToDrag
+import androidx.compose.material3.HorizontalDivider
+import android.widget.Toast
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.zIndex
+import androidx.compose.foundation.layout.heightIn
+import sleepy.haven.browser.data.ComputerTabState
+import sleepy.haven.browser.sync.SendTabService
+import sleepy.haven.browser.sync.SpacesSyncEdits
+import sleepy.haven.browser.sync.ZenSpaces
+import sleepy.haven.browser.ui.components.TabRow
+import sleepy.haven.browser.ui.theme.ZenSidebar
 import sleepy.haven.browser.ui.sheets.ZenSheet
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -41,7 +71,6 @@ import androidx.compose.ui.graphics.luminance
 import kotlin.math.roundToInt
 import sleepy.haven.browser.data.DeviceNames
 import sleepy.haven.browser.sync.FirefoxTheme
-import sleepy.haven.browser.ui.components.Favicon
 import sleepy.haven.browser.ui.theme.ZenColors
 import sleepy.haven.browser.ui.theme.zenColors
 import sleepy.haven.browser.data.BrowserSettings
@@ -83,8 +112,10 @@ internal fun ComputerSwitch(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     onHeld: (Boolean) -> Unit = {},
+    drop: SwitchDrop? = null,
 ) {
     val zen = LocalZenColors.current
+    val first = if (showZen) 1 else 0
     val names = (if (showZen) listOf("Zen") else emptyList()) + computers.map { it.name }
     SlideSwitch(
         names,
@@ -94,6 +125,8 @@ internal fun ComputerSwitch(
         modifier = modifier,
         hugContent = true,
         onHeld = onHeld,
+        dropIndex = computers.indexOfFirst { "pc:${it.id}" == drop?.hover }.takeIf { it >= 0 }?.plus(first),
+        onSlot = { i, rect -> computers.getOrNull(i - first)?.let { drop?.bounds?.put("pc:${it.id}", rect) } },
     ) { i ->
         Text(
             text = names[i],
@@ -129,7 +162,9 @@ internal fun rememberFirefoxColors(): ZenColors {
 
 private sealed interface DeviceRow {
     data class Folder(val id: String, val group: DeviceTabsService.Group) : DeviceRow
-    data class Page(val tab: DeviceTabsService.Tab, val nested: Boolean) : DeviceRow
+    data object Divider : DeviceRow
+    data object Slot : DeviceRow
+    data class Page(val key: String, val tab: DeviceTabsService.Tab, val nested: Boolean) : DeviceRow
 }
 
 /** One computer's open tabs, with its tab groups as folders. */
@@ -141,61 +176,307 @@ internal fun ComputerTabList(
 ) {
     val zen = LocalZenColors.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     // Opening or closing a folder here changes nothing on the computer.
     val open = remember(computer.id) { mutableStateMapOf<String, Boolean>() }
+    var order by remember(computer.id) { mutableStateOf(ComputerTabState.order(context, computer.id)) }
+    var closed by remember(computer.id, computer.tabs) {
+        mutableStateOf(ComputerTabState.closed(context, computer.id, computer.tabs.mapTo(HashSet()) { it.url }))
+    }
+    // Delete is offered only when the computer says it takes the command.
+    val closeKeys by produceState<String?>(null, computer.id) {
+        value = try {
+            SendTabService.closeKeys(context, computer.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e("DeviceTabs", "close support check failed: $e")
+            null
+        }
+    }
+
+    val tabs = ComputerTabState.arrange(computer.tabs.filterNot { it.url in closed }, order) { it.url }
+        // Pinned tabs first, as Firefox shows them.
+        .sortedByDescending { it.pinned }
+    // The same address can be open twice, so each row's key counts them.
+    val seen = HashMap<String, Int>()
+    val keys = tabs.map { tab ->
+        val n = seen.getOrDefault(tab.url, 0)
+        seen[tab.url] = n + 1
+        "${tab.url}\u0000$n"
+    }
     val rows = mutableListOf<DeviceRow>()
     val listed = HashSet<String>()
-    for (tab in computer.tabs) {
-        val group = computer.groups[tab.groupId]
+    tabs.forEachIndexed { i, tab ->
+        if (i > 0 && !tab.pinned && tabs[i - 1].pinned) rows.add(DeviceRow.Divider)
+        val group = computer.groups[tab.groupId].takeUnless { tab.pinned }
         if (group == null) {
-            rows.add(DeviceRow.Page(tab, nested = false))
+            rows.add(DeviceRow.Page(keys[i], tab, nested = false))
         } else if (listed.add(tab.groupId)) {
             rows.add(DeviceRow.Folder(tab.groupId, group))
             if (open[tab.groupId] ?: !group.collapsed) {
-                computer.tabs.filter { it.groupId == tab.groupId }.forEach { rows.add(DeviceRow.Page(it, nested = true)) }
+                tabs.forEachIndexed { j, member ->
+                    if (member.groupId == tab.groupId) rows.add(DeviceRow.Page(keys[j], member, nested = true))
+                }
             }
         }
     }
-    LazyColumn(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        item {
-            Text(
-                computer.name,
-                style = ZenType.rounded(20, FontWeight.Bold),
-                color = zen.ink,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-            )
+
+    // Pinned tabs trade places with each other, group members within their group,
+    // and everything else (groups and loose tabs) with each other.
+    fun groupOf(i: Int) = tabs[i].groupId.takeIf { it in computer.groups && !tabs[i].pinned }
+    fun members(group: String) = keys.filterIndexed { i, _ -> groupOf(i) == group }
+    val pins = keys.filterIndexed { i, _ -> tabs[i].pinned }
+    val units = keys.indices.filterNot { tabs[it].pinned }
+        .map { i -> groupOf(i)?.let { "group:$it" } ?: keys[i] }
+        .distinct()
+
+    fun sectionOf(id: String): List<String> {
+        if (id in pins) return pins
+        val group = keys.indexOf(id).takeIf { it >= 0 }?.let { groupOf(it) }
+        return if (group != null) members(group) else units
+    }
+
+    fun move(id: String, to: Int) {
+        val section = sectionOf(id)
+        val moved = (section - id).toMutableList().apply { add(to.coerceIn(0, size), id) }
+        fun flat(list: List<String>) = list.flatMap {
+            when {
+                !it.startsWith("group:") -> listOf(it)
+                members(it.removePrefix("group:")) == section -> moved
+                else -> members(it.removePrefix("group:"))
+            }
         }
-        items(rows) { row ->
-            when (row) {
-                is DeviceRow.Folder -> {
-                    val expanded = open[row.id] ?: !row.group.collapsed
-                    Row(
+        val all = when (section) {
+            pins -> moved + flat(units)
+            units -> pins + flat(moved)
+            else -> pins + flat(units)
+        }
+        order = all.map { it.substringBefore('\u0000') }
+        ComputerTabState.setOrder(context, computer.id, order)
+    }
+
+    fun close(url: String) {
+        val key = closeKeys ?: return
+        closed = closed + url
+        ComputerTabState.setClosed(context, computer.id, url, true)
+        scope.launch {
+            try {
+                SendTabService.close(context, computer.id, key, url)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("DeviceTabs", "close failed: $e")
+                closed = closed - url
+                ComputerTabState.setClosed(context, computer.id, url, false)
+                Toast.makeText(context, "Couldn't close the tab", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    val rowBounds = remember(computer.id) { mutableStateMapOf<String, Rect>() }
+    var area by remember { mutableStateOf(Rect.Zero) }
+    var dragKey by remember { mutableStateOf<String?>(null) }
+    var dragDelta by remember { mutableFloatStateOf(0f) }
+    var dragStart by remember { mutableFloatStateOf(0f) }
+    var target by remember { mutableStateOf(0) }
+
+    fun idOf(row: DeviceRow) = when (row) {
+        is DeviceRow.Page -> row.key
+        is DeviceRow.Folder -> "group:${row.id}"
+        DeviceRow.Divider -> "pinned-divider"
+        DeviceRow.Slot -> "slot"
+    }
+    fun startDrag(id: String) {
+        val bounds = rowBounds[id] ?: return
+        dragStart = bounds.center.y
+        dragDelta = 0f
+        target = sectionOf(id).indexOf(id)
+        dragKey = id
+    }
+    fun updateDrop() {
+        val id = dragKey ?: return
+        val y = dragStart + dragDelta
+        val first = rows.indexOfFirst { row -> listState.layoutInfo.visibleItemsInfo.any { it.key == idOf(row) } }
+        target = (sectionOf(id) - id).count { other ->
+            if (listState.layoutInfo.visibleItemsInfo.any { it.key == other }) {
+                (rowBounds[other]?.center?.y ?: Float.MAX_VALUE) < y
+            } else {
+                rows.indexOfFirst { idOf(it) == other } < first
+            }
+        }
+    }
+    fun endDrag(commit: Boolean) {
+        val id = dragKey ?: return
+        if (commit && target != sectionOf(id).indexOf(id)) move(id, target)
+        dragKey = null
+        dragDelta = 0f
+    }
+
+    val redrop by rememberUpdatedState({ updateDrop() })
+    LaunchedEffect(dragKey) {
+        if (dragKey == null) return@LaunchedEffect
+        val edge = with(density) { 72.dp.toPx() }
+        while (true) {
+            withFrameNanos { }
+            val y = dragStart + dragDelta
+            val over = when {
+                y < area.top + edge && dragDelta < 0f -> y - (area.top + edge)
+                y > area.bottom - edge && dragDelta > 0f -> y - (area.bottom - edge)
+                else -> 0f
+            }
+            if (over != 0f && listState.scrollBy(over.coerceIn(-edge, edge) * 0.2f) != 0f) redrop()
+        }
+    }
+
+    // A held group folds up: only its row travels.
+    val heldGroup = dragKey?.takeIf { it.startsWith("group:") }?.let { members(it.removePrefix("group:")) }.orEmpty()
+    val shown = rows.filterNot { it is DeviceRow.Page && it.key in heldGroup }.toMutableList()
+    dragKey?.let { id ->
+        val others = sectionOf(id) - id
+        val before = others.getOrNull(target)
+        val at = when {
+            before != null -> shown.indexOfFirst { idOf(it) == before }
+            others.isEmpty() -> shown.indexOfFirst { idOf(it) == id }
+            else -> {
+                val last = others.last()
+                val tail = if (last.startsWith("group:")) members(last.removePrefix("group:")) else emptyList()
+                shown.indexOfLast { idOf(it) == last || idOf(it) in tail } + 1
+            }
+        }
+        if (at >= 0) shown.add(at, DeviceRow.Slot)
+    }
+
+    /** The held row takes no room; a copy is drawn under the finger. It stays composed for its gesture. */
+    @Composable
+    fun heldRow(): Modifier {
+        val pinnable = LocalPinnableContainer.current
+        DisposableEffect(pinnable) {
+            val pin = pinnable?.pin()
+            onDispose { pin?.release() }
+        }
+        return Modifier
+            .graphicsLayer { alpha = 0f }
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, 0) { placeable.place(0, 0) }
+            }
+    }
+
+    @Composable
+    fun groupRow(row: DeviceRow.Folder, modifier: Modifier) {
+        val expanded = open[row.id] ?: !row.group.collapsed
+        Row(
+            modifier
+                .padding(horizontal = ZenSidebar.RowInset, vertical = ZenSidebar.RowGap)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(ZenSidebar.RowRadius))
+                .clickable { open[row.id] = !expanded }
+                .holdToDrag(
+                    onHold = {},
+                    onStart = { startDrag("group:${row.id}") },
+                    onDrag = {
+                        dragDelta += it.y
+                        updateDrop()
+                    },
+                    onEnd = { endDrag(commit = true) },
+                    onCancel = { endDrag(commit = false) },
+                )
+                .heightIn(min = ZenSidebar.RowMinHeight)
+                .padding(start = ZenSidebar.RowContentStart, end = ZenSidebar.RowContentEnd),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(ZenSidebar.IconGap),
+        ) {
+            Box(
+                Modifier.size(ZenSidebar.TabIcon).clip(RoundedCornerShape(4.dp))
+                    .background(groupColor(row.group.color)),
+            )
+            Text(row.group.name.ifEmpty { "Group" }, style = ZenSidebar.TabTitle, color = zen.ink)
+            Text(if (expanded) "▾" else "▸", color = zen.ink)
+        }
+    }
+
+    fun asTab(row: DeviceRow.Page) =
+        ZenSpaces.ZenTab(id = row.key, url = row.tab.url, title = row.tab.title, iconURL = row.tab.iconURL)
+
+    Box(modifier.fillMaxSize().onGloballyPositioned { area = it.boundsInRoot() }) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
+            item {
+                Text(
+                    computer.name,
+                    style = ZenType.rounded(20, FontWeight.Bold),
+                    color = zen.ink,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                )
+            }
+            items(shown, key = { idOf(it) }) { row ->
+                val id = idOf(row)
+                val place = if (id == dragKey) {
+                    heldRow()
+                } else {
+                    Modifier.animateItem().onGloballyPositioned { rowBounds[id] = it.boundsInRoot() }
+                }
+                when (row) {
+                    DeviceRow.Divider -> HorizontalDivider(
+                        color = zen.ink.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(
+                            horizontal = ZenSidebar.RowInset + ZenSidebar.RowContentStart,
+                            vertical = 8.dp,
+                        ),
+                    )
+                    DeviceRow.Slot -> DropSlot(
+                        "Move tab",
                         Modifier
+                            .animateItem()
+                            .padding(horizontal = ZenSidebar.RowInset, vertical = ZenSidebar.RowGap)
                             .fillMaxWidth()
-                            .clickable { open[row.id] = !expanded }
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(if (expanded) "▾" else "▸", color = zen.ink)
-                        Box(Modifier.size(14.dp).clip(RoundedCornerShape(4.dp)).background(groupColor(row.group.color)))
-                        Text(row.group.name.ifEmpty { "Group" }, style = ZenType.rounded(16, FontWeight.SemiBold), color = zen.ink)
+                            .heightIn(min = ZenSidebar.RowMinHeight),
+                    )
+                    is DeviceRow.Folder -> groupRow(row, place)
+                    is DeviceRow.Page -> {
+                        val section = sectionOf(row.key)
+                        val at = section.indexOf(row.key)
+                        TabRow(
+                            tab = asTab(row),
+                            deletable = closeKeys != null,
+                            renamable = false,
+                            highlighted = row.key == dragKey,
+                            modifier = place.padding(
+                                start = ZenSidebar.RowInset + if (row.nested) ZenSidebar.TitleStart else 0.dp,
+                                end = ZenSidebar.RowInset,
+                            ),
+                            onMoveUp = if (at > 0) ({ move(row.key, at - 1) }) else null,
+                            onMoveDown = if (at < section.lastIndex) ({ move(row.key, at + 1) }) else null,
+                            onDragStart = { startDrag(row.key) },
+                            onDrag = {
+                                dragDelta += it.y
+                                updateDrop()
+                            },
+                            onDragEnd = { endDrag(commit = true) },
+                            onDragCancel = { endDrag(commit = false) },
+                            onDelete = { close(row.tab.url) },
+                            onOpenUrl = onOpenUrl,
+                        )
                     }
                 }
-                is DeviceRow.Page -> Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            sleepy.haven.browser.util.Haptics.perform(context, sleepy.haven.browser.util.Haptics.Kind.CLICK)
-                            onOpenUrl(row.tab.url, row.tab.title)
-                        }
-                        .padding(start = if (row.nested) 56.dp else 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Favicon(urlString = row.tab.url, directURL = row.tab.iconURL, size = 20.dp)
-                    Text(row.tab.title, style = ZenType.rounded(15, FontWeight.Medium), color = zen.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            }
+        }
+        val held = dragKey?.let { id -> rows.firstOrNull { idOf(it) == id } }
+        if (held != null) {
+            val copy = Modifier.offset {
+                IntOffset(0, (dragStart + dragDelta - area.top - 24.dp.toPx()).roundToInt())
+            }
+            if (held is DeviceRow.Page) {
+                TabRow(
+                    tab = asTab(held),
+                    deletable = false,
+                    highlighted = true,
+                    modifier = copy.padding(horizontal = ZenSidebar.RowInset),
+                )
+            } else if (held is DeviceRow.Folder) {
+                groupRow(held, copy)
             }
         }
     }

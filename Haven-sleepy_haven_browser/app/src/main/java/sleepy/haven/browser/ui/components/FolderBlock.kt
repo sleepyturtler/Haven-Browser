@@ -81,7 +81,11 @@ fun FolderBlock(
     onUnpackFolder: ((String) -> Unit)? = null,
     /** Long-press menu: delete the folder and the tabs inside it. */
     onDeleteFolder: ((String) -> Unit)? = null,
+    drag: FolderDrag? = null,
 ) {
+    val hooks = drag?.folderHooks?.invoke(folder.id)
+    val headPlace = drag?.place?.invoke("head:${folder.id}") ?: Modifier
+    val blockPlace = drag?.place?.invoke(folder.id) ?: Modifier
     val fallbackName = stringResource(R.string.tabs_folder)
     var isExpanded by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -92,11 +96,11 @@ fun FolderBlock(
     val unpackText = stringResource(R.string.tabs_folder_unpack)
     val deleteText = stringResource(R.string.tabs_folder_delete)
 
-    Column(modifier) {
-        Box(Modifier.fillMaxWidth()) {
+    Column(modifier.then(blockPlace)) {
+        Box(Modifier.fillMaxWidth().then(headPlace)) {
             Surface(
                 color = when {
-                    highlighted -> (accent ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.22f)
+                    highlighted || drag?.highlightId == folder.id -> (accent ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.22f)
                     else -> Color.Transparent
                 },
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -110,7 +114,20 @@ fun FolderBlock(
                         interactionSource = source,
                         indication = ripple(color = MaterialTheme.colorScheme.onSurface),
                         onClick = { isExpanded = !isExpanded },
-                        onLongClick = { menuOpen = true },
+                        onLongClick = if (hooks != null) null else ({ menuOpen = true }),
+                    )
+                    .then(
+                        if (hooks != null) {
+                            Modifier.holdToDrag(
+                                onHold = { menuOpen = true },
+                                onStart = hooks.onStart,
+                                onDrag = hooks.onDrag,
+                                onEnd = hooks.onEnd,
+                                onCancel = hooks.onCancel,
+                            )
+                        } else {
+                            Modifier
+                        },
                     ),
             ) {
                 Row(
@@ -252,7 +269,14 @@ fun FolderBlock(
                         rank[id] ?: Int.MAX_VALUE
                     }
                 }
+                val showSlot = drag != null && drag.slotFolderId == folder.id
+                var place = 0
                 children.forEach { child ->
+                    val childId = if (child is ZenSpaces.ZenFolder) child.id else (child as ZenSpaces.ZenTab).id
+                    if (childId != drag?.heldId) {
+                        if (showSlot && place == drag?.slotIndex) drag?.slot?.invoke()
+                        place++
+                    }
                     key(if (child is ZenSpaces.ZenFolder) child.id else (child as ZenSpaces.ZenTab).id) {
                         if (child is ZenSpaces.ZenFolder) {
                             FolderBlock(
@@ -268,13 +292,19 @@ fun FolderBlock(
                                 onRenameFolder = onRenameFolder,
                                 onUnpackFolder = onUnpackFolder,
                                 onDeleteFolder = onDeleteFolder,
+                                drag = drag,
                             )
                         } else {
                             val tab = child as ZenSpaces.ZenTab
+                            val tabHooks = drag?.tabHooks?.invoke(tab.id, folder.id)
                             TabRow(
                                 tab = tab,
                                 deletable = true,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().then(drag?.place?.invoke(tab.id) ?: Modifier),
+                                onDragStart = tabHooks?.onStart,
+                                onDrag = tabHooks?.onDrag,
+                                onDragEnd = tabHooks?.onEnd,
+                                onDragCancel = tabHooks?.onCancel,
                                 currentFolderId = folder.id,
                                 spaceName = spaceName,
                                 moveFolders = moveFolders,
@@ -286,6 +316,7 @@ fun FolderBlock(
                         }
                     }
                 }
+                if (showSlot && (drag?.slotIndex ?: 0) >= place) drag?.slot?.invoke()
             }
         }
     }

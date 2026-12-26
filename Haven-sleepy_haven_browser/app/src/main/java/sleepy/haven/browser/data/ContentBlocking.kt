@@ -181,9 +181,6 @@ object ContentBlocking {
     @Volatile
     private var lists: Map<BlockCategory, BlockList> = emptyMap()
 
-    @Volatile
-    private var consentScript: String? = null
-
     fun start(context: Context) {
         val app = context.applicationContext
         val store = ContentBlockingStore(app).also { store = it }
@@ -211,14 +208,6 @@ object ContentBlocking {
             if (settings.isOn(category, pageHost) && list.blocks(requestHost, pageHost)) return category
         }
         return null
-    }
-
-    /** The bundled autoconsent script, read once. */
-    fun consentScript(context: Context): String? {
-        consentScript?.let { return it }
-        return runCatching {
-            context.assets.open("$ASSET_DIR/autoconsent.js").bufferedReader().use { it.readText() }
-        }.getOrNull()?.also { consentScript = it }
     }
 
     private fun loadLists(context: Context) {

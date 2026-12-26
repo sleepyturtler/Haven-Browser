@@ -1,5 +1,12 @@
 package sleepy.haven.browser.ui.screens
 
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.outlined.Computer
 import sleepy.haven.browser.util.rememberHaptic
 import sleepy.haven.browser.util.Haptic
@@ -60,6 +67,39 @@ import sleepy.haven.browser.ui.theme.rowPressFeedback
 
 // MARK: - Dock
 
+/** The phone is turned on its side: the dock stands on the right edge. */
+@Composable
+internal fun sideways(): Boolean =
+    LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+/** Three controls in a row, or in a column with the first at the bottom, where the turned phone has it. */
+@Composable
+private fun DockLine(
+    modifier: Modifier,
+    vertical: Boolean,
+    first: @Composable () -> Unit,
+    middle: @Composable () -> Unit,
+    last: @Composable () -> Unit,
+) {
+    if (vertical) {
+        Column(modifier.fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+            last()
+            Spacer(Modifier.weight(1f))
+            middle()
+            Spacer(Modifier.weight(1f))
+            first()
+        }
+    } else {
+        Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            first()
+            Spacer(Modifier.weight(1f))
+            middle()
+            Spacer(Modifier.weight(1f))
+            last()
+        }
+    }
+}
+
 @Composable
 internal fun Dock(
     modifier: Modifier = Modifier,
@@ -70,53 +110,49 @@ internal fun Dock(
     onOpenPages: () -> Unit,
     onNewPage: () -> Unit,
     onToggleMenu: () -> Unit,
+    vertical: Boolean = sideways(),
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = DockInset),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val zen = LocalZenColors.current
-        val pagesDescription = pluralStringResource(R.plurals.browser_page_count, pageCount, pageCount)
-        val haptic = rememberHaptic()
-        Surface(
-            onClick = { haptic.click(); onOpenPages() },
-            modifier = Modifier
-                .size(DockSide)
-                .semantics { contentDescription = pagesDescription },
-            shape = DockShape,
-            color = zen.lift,
-            border = liftBorder(),
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                PageCountBadge(count = pageCount, color = ink.copy(alpha = 0.8f))
+    val zen = LocalZenColors.current
+    val pagesDescription = pluralStringResource(R.plurals.browser_page_count, pageCount, pageCount)
+    val haptic = rememberHaptic()
+    DockLine(
+        modifier = modifier.padding(horizontal = DockInset, vertical = if (vertical) DockInset else 0.dp),
+        vertical = vertical,
+        first = {
+            Surface(
+                onClick = { haptic.click(); onOpenPages() },
+                modifier = Modifier
+                    .size(DockSide)
+                    .semantics { contentDescription = pagesDescription },
+                shape = DockShape,
+                color = zen.lift,
+                border = liftBorder(),
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    PageCountBadge(count = pageCount, color = ink.copy(alpha = 0.8f))
+                }
             }
-        }
-
-        Spacer(Modifier.weight(1f))
-
-        NewTabButton(ink = ink, newTabPageOpen = newTabPageOpen, onClick = onNewPage)
-
-        Spacer(Modifier.weight(1f))
-
-        DockButton(
-            icon = Icons.Outlined.MoreHoriz,
-            description = stringResource(if (menuOpen) R.string.browser_close_menu else R.string.browser_more),
-            tint = ink,
-            onClick = onToggleMenu,
-        )
-    }
+        },
+        middle = { NewTabButton(ink, newTabPageOpen, vertical, onNewPage) },
+        last = {
+            DockButton(
+                icon = Icons.Outlined.MoreHoriz,
+                description = stringResource(if (menuOpen) R.string.browser_close_menu else R.string.browser_more),
+                tint = ink,
+                onClick = onToggleMenu,
+            )
+        },
+    )
 }
 
 @Composable
-private fun NewTabButton(ink: Color, newTabPageOpen: Boolean, onClick: () -> Unit) {
+private fun NewTabButton(ink: Color, newTabPageOpen: Boolean, vertical: Boolean, onClick: () -> Unit) {
     DockButton(
         icon = if (newTabPageOpen) Icons.Outlined.Close else Icons.Outlined.Add,
         description = stringResource(if (newTabPageOpen) R.string.common_close else R.string.kept_new_page),
         tint = ink,
-        width = CloseWidth,
-        height = CloseHeight,
+        width = if (vertical) CloseHeight else CloseWidth,
+        height = if (vertical) CloseWidth else CloseHeight,
         onClick = onClick,
     )
 }
@@ -161,52 +197,61 @@ internal fun OverviewDock(
         else -> Icons.Outlined.GridView
     }
 
-    Row(
-        modifier = modifier
-            // The same column as the browser bar on a wide screen.
-            .widthIn(max = ZenLayout.MaxContentWidth + 32.dp)
-            .fillMaxWidth()
-            .padding(
-                start = 16.dp + DockInset,
-                end = 16.dp + DockInset,
-                bottom = barBottomGap(navigationInset) + RowGap,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (showSpacesButton) {
-            DockButton(
-                icon = if (computersOnly) Icons.Outlined.Computer else spacesIcon,
-                description = stringResource(R.string.arc_spaces_button),
-                tint = zen.ink,
-                onClick = onToggleSpaces,
-            )
+    val vertical = sideways()
+    DockLine(
+        modifier = if (vertical) {
+            modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(8.dp)
         } else {
-            Spacer(Modifier.size(DockSide))
-        }
-        Spacer(Modifier.weight(1f))
-        Box {
+            modifier
+                // The same column as the browser bar on a wide screen.
+                .widthIn(max = ZenLayout.MaxContentWidth + 32.dp)
+                .padding(
+                    start = 16.dp + DockInset,
+                    end = 16.dp + DockInset,
+                    bottom = barBottomGap(navigationInset) + RowGap,
+                )
+        },
+        vertical = vertical,
+        first = {
+            if (showSpacesButton) {
+                DockButton(
+                    icon = if (computersOnly) Icons.Outlined.Computer else spacesIcon,
+                    description = stringResource(R.string.arc_spaces_button),
+                    tint = zen.ink,
+                    onClick = onToggleSpaces,
+                )
+            } else {
+                Spacer(Modifier.size(DockSide))
+            }
+        },
+        middle = {
+            Box {
+                DockButton(
+                    icon = if (newTabPageOpen) Icons.Outlined.Close else Icons.Outlined.Add,
+                    description = stringResource(if (newTabPageOpen) R.string.common_close else R.string.kept_new_page),
+                    tint = zen.ink,
+                    width = if (vertical) CloseHeight else CloseWidth,
+                    height = if (vertical) CloseWidth else CloseHeight,
+                    onLongClick = onPlusLongPress,
+                    // The same label the custom action carries: a long press is
+                    // invisible to TalkBack, so the action has to be listed.
+                    onLongClickLabel = stringResource(R.string.kept_close_all_label),
+                    onClick = onNewPage,
+                )
+                plusMenu()
+            }
+        },
+        last = {
             DockButton(
-                icon = if (newTabPageOpen) Icons.Outlined.Close else Icons.Outlined.Add,
-                description = stringResource(if (newTabPageOpen) R.string.common_close else R.string.kept_new_page),
+                icon = Icons.Outlined.Settings,
+                description = stringResource(R.string.arc_settings),
                 tint = zen.ink,
-                width = CloseWidth,
-                height = CloseHeight,
-                onLongClick = onPlusLongPress,
-                // The same label the custom action carries: a long press is
-                // invisible to TalkBack, so the action has to be listed.
-                onLongClickLabel = stringResource(R.string.kept_close_all_label),
-                onClick = onNewPage,
+                onClick = onOpenSettings,
             )
-            plusMenu()
-        }
-        Spacer(Modifier.weight(1f))
-        DockButton(
-            icon = Icons.Outlined.Settings,
-            description = stringResource(R.string.arc_settings),
-            tint = zen.ink,
-            onClick = onOpenSettings,
-        )
-    }
+        },
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

@@ -409,6 +409,8 @@ object ZenSpaces {
          * this field existed still decode.
          */
         val normalTabsCapability: NormalTabsCapability = NormalTabsCapability.ABSENT,
+        /** Regular tabs arrive, but Zen never uploaded the option that says so. */
+        val normalTabsPrefMissing: Boolean = false,
     ) {
         constructor(spaces: List<ZenSpace>) :
             this(spaces, emptyMap(), 0L)
@@ -733,6 +735,7 @@ object ZenSpaces {
         root.put("essentials", essentials)
         snapshot.separateEssentialsPref?.let { root.put("separateEssentialsPref", it) }
         root.put("normalTabsCapability", snapshot.normalTabsCapability.name.lowercase())
+        root.put("normalTabsPrefMissing", snapshot.normalTabsPrefMissing)
         root.put("fetchedAt", (snapshot.fetchedAtMillis - ZenSnapshot.REFERENCE_EPOCH_MILLIS) / 1000.0)
         return root
     }
@@ -858,7 +861,8 @@ object ZenSpaces {
             val capability = NormalTabsCapability.entries
                 .firstOrNull { it.name.equals(capabilityRaw, ignoreCase = true) }
                 ?: NormalTabsCapability.ABSENT
-            ZenSnapshot(spaces, essentials, fetchedAtMillis, root.opt("separateEssentialsPref") as? Boolean, capability)
+            ZenSnapshot(spaces, essentials, fetchedAtMillis, root.opt("separateEssentialsPref") as? Boolean, capability,
+                root.optBoolean("normalTabsPrefMissing"))
         } catch (_: Exception) {
             null
         }

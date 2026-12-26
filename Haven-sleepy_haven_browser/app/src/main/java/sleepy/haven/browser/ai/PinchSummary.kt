@@ -2,7 +2,7 @@ package sleepy.haven.browser.ai
 
 import android.graphics.Bitmap
 import android.os.SystemClock
-import androidx.activity.compose.BackHandler
+import sleepy.haven.browser.ui.motion.BackSwipeProgress
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -218,8 +218,26 @@ fun PinchSummary(
                 onClose()
             }
         }
-        // A swipe or tap on the system back button grows the card back the same way.
-        BackHandler(enabled = !closing) { openPage() }
+        // The system back swipe grows the page a little under the finger: let
+        // go and the card goes on into the page, cancel and it shrinks back.
+        val backGrow = remember { mutableFloatStateOf(0f) }
+        BackSwipeProgress(
+            enabled = !closing,
+            onProgress = { pulled -> backGrow.floatValue = pulled },
+            onCancel = {
+                scope.launch {
+                    animate(
+                        backGrow.floatValue,
+                        0f,
+                        animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+                    ) { frame, _ -> backGrow.floatValue = frame }
+                }
+            },
+            onBack = {
+                backGrow.floatValue = 0f
+                openPage()
+            },
+        )
         Box(
             Modifier.fillMaxSize().onSizeChanged { rootSize = it }
                 // The field fades as the card grows, so the page's own bars are not hidden at the end.
@@ -258,8 +276,10 @@ fun PinchSummary(
                             .onGloballyPositioned { if (!closing) cardRect = it.boundsInWindow() }
                             .graphicsLayer {
                                 val s = shrink.value
-                                scaleX = s / CARD
-                                scaleY = (s * 2f).coerceAtMost(0.9f) / startShare
+                                // The back swipe makes the page under it a little bigger.
+                                val pulled = 1f + 0.05f * backGrow.floatValue
+                                scaleX = (s / CARD) * pulled
+                                scaleY = ((s * 2f).coerceAtMost(0.9f) / startShare) * pulled
                                 // The grown copy below takes over, from this very spot.
                                 alpha = if (closing) 0f else 1f
                                 translationY = sin(time * 2f) * 8.dp.toPx()

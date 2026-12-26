@@ -33,10 +33,23 @@ fun cleanUrl(url: String): String {
     }
     val kept = query.split('&').filter { part ->
         val name = part.substringBefore('=').lowercase()
-        part.isNotEmpty() && !name.startsWith("utm_") && name !in TRACKERS && name !in siteOnly
+        part.isNotEmpty() && !name.startsWith("utm_") && name !in TRACKERS && name !in siteOnly &&
+            !(name == "source" && isAdSource(part.substringAfter('=', "")))
     }
     return path + (if (kept.isEmpty()) "" else "?" + kept.joinToString("&")) + fragment
 }
+
+/** `source` is also a real parameter, so it goes only when every word of its value is advertising. */
+private fun isAdSource(value: String): Boolean {
+    val lower = value.lowercase()
+    return lower in AD_SOURCES || lower.split('-', '_', '.', '+').all { it in AD_SOURCES }
+}
+
+private val AD_SOURCES = setOf(
+    "facebook", "fb", "instagram", "ig", "twitter", "tiktok", "reddit", "linkedin", "youtube", "google", "bing",
+    "ad", "ads", "cpc", "ppc", "paid", "banner", "social", "affiliate", "campaign", "newsletter", "email",
+    "share", "copy_link",
+)
 
 private val TRACKERS = setOf(
     "fbclid", "gclid", "gclsrc", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "twclid", "ttclid",

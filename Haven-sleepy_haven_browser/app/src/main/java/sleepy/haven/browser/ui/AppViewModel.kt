@@ -1,5 +1,6 @@
 package sleepy.haven.browser.ui
 
+import sleepy.haven.browser.data.NodeMove
 import android.content.Context
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
@@ -58,6 +59,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class BrowserState(
@@ -127,6 +130,10 @@ interface BrowserRepository {
     suspend fun renameTab(id: String, label: String)
     suspend fun moveTab(id: String, spaceId: String, folderId: String?)
     suspend fun pinTab(id: String, spaceId: String)
+    suspend fun makeEssential(id: String, spaceId: String) = Unit
+    suspend fun reorderEssential(id: String, section: List<String>, targetIndex: Int) = Unit
+    suspend fun moveNode(move: NodeMove) = Unit
+    suspend fun reorderSpaces(id: String, section: List<String>, targetIndex: Int) = Unit
     suspend fun reorderTab(spaceId: String, id: String, section: List<String>, delta: Int) = Unit
     suspend fun reorderTabTo(spaceId: String, id: String, section: List<String>, targetIndex: Int) = Unit
     suspend fun createFolder(spaceId: String, folderId: String, tabId: String, name: String) = Unit
@@ -211,6 +218,10 @@ internal class AndroidBrowserRepository(private val context: Context) : BrowserR
 
     override suspend fun pinTab(id: String, spaceId: String) = withContext(Dispatchers.IO) {
         SpacesSyncService.pinTab(context, id, spaceId)
+    }
+
+    override suspend fun makeEssential(id: String, spaceId: String) = withContext(Dispatchers.IO) {
+        SpacesSyncService.makeEssential(context, id, spaceId)
     }
 
     override fun isDemo(): Boolean = AccountStore.isDemo(context)
@@ -1179,7 +1190,7 @@ class AppViewModel(
         viewModelScope.launch {
             // Put the tab back where the server has it instead of showing a
             // move that never happened.
-            runCatching { browserRepository.moveTab(id, spaceId, folderId) }
+            runCatching { tabWrites.withLock { browserRepository.moveTab(id, spaceId, folderId) } }
                 .onFailure { if (it !is CancellationException) reload() }
         }
     }
@@ -1208,7 +1219,7 @@ class AppViewModel(
             ),
         )
         viewModelScope.launch {
-            runCatching { browserRepository.reorderTabTo(spaceId, id, section, targetIndex) }
+            runCatching { tabWrites.withLock { browserRepository.reorderTabTo(spaceId, id, section, targetIndex) } }
                 .onFailure {
                     if (it is CancellationException) throw it
                     android.util.Log.e("SpacesSync", "reorder failed: $it")
@@ -1326,8 +1337,91 @@ class AppViewModel(
         viewModelScope.launch {
             // Put the tab back in the normal section instead of showing a pin
             // that never happened.
-            runCatching { browserRepository.pinTab(id, spaceId) }
+            runCatching { tabWrites.withLock { browserRepository.pinTab(id, spaceId) } }
                 .onFailure { if (it !is CancellationException) reload() }
+        }
+    }
+
+    /** Pins a normal tab and puts it at [index] among the pinned items. */
+    fun pinTabAt(id: String, spaceId: String, index: Int) {
+        val space = _browser.value.snapshot.spaces.firstOrNull { it.id == spaceId } ?: return
+        val section = space.pinned.map { it.id } + id
+        val now = System.currentTimeMillis()
+        val pinned = SpacesSyncCacheOps.pinTab(_browser.value.snapshot, id, spaceId, now)
+        _browser.value = _browser.value.copy(
+            snapshot = SpacesSyncCacheOps.reorderTab(pinned, spaceId, id, section, index, now),
+        )
+        viewModelScope.launch {
+            runCatching {
+                tabWrites.withLock {
+                    browserRepository.pinTab(id, spaceId)
+                    browserRepository.reorderTabTo(spaceId, id, section, index)
+                }
+            }.onFailure { if (it !is CancellationException) reload() }
+        }
+    }
+
+    fun moveNode(move: NodeMove) {
+        _browser.value = _browser.value.copy(
+            snapshot = SpacesSyncCacheOps.moveNode(_browser.value.snapshot, move, System.currentTimeMillis()),
+        )
+        writeThenReloadOnFailure { browserRepository.moveNode(move) }
+    }
+
+    fun reorderSpaces(id: String, order: List<String>) {
+        val byId = _browser.value.snapshot.spaces.associateBy { it.id }
+        _browser.value = _browser.value.copy(
+            snapshot = _browser.value.snapshot.copy(spaces = order.mapNotNull { byId[it] }),
+        )
+        writeThenReloadOnFailure { browserRepository.reorderSpaces(id, order, order.indexOf(id)) }
+    }
+
+    /**
+     * Shows [order] at once and returns the write that keeps [id]'s place in
+     * sync. The layout stores one row per container, so only the order within
+     * [id]'s container can be written; the flag says whether that is all of it.
+     */
+    private fun placeEssential(id: String, order: List<String>): Pair<Boolean, (suspend () -> Unit)?> {
+        val section = _browser.value.snapshot.essentials.values
+            .map { bucket -> bucket.map { it.id } }
+            .firstOrNull { id in it } ?: return true to null
+        val inBucket = order.filter { it in section }
+        val index = inBucket.indexOf(id)
+        if (index < 0) return true to null
+        _browser.value = _browser.value.copy(
+            snapshot = SpacesSyncCacheOps.reorderEssential(
+                _browser.value.snapshot, id, section, index, System.currentTimeMillis(),
+            ),
+        )
+        val write: suspend () -> Unit = { browserRepository.reorderEssential(id, section, index) }
+        return (inBucket.size == order.size) to write
+    }
+
+    fun reorderEssential(id: String, order: List<String>): Boolean {
+        val (synced, write) = placeEssential(id, order)
+        if (write != null) writeThenReloadOnFailure(write)
+        return synced
+    }
+
+    fun makeEssential(id: String, spaceId: String, order: List<String> = emptyList()): Boolean {
+        _browser.value = _browser.value.copy(
+            snapshot = SpacesSyncCacheOps.makeEssential(_browser.value.snapshot, id, spaceId, System.currentTimeMillis()),
+        )
+        val (synced, write) = placeEssential(id, order)
+        // A refused write (such as a full essentials row) snaps the tab back.
+        writeThenReloadOnFailure {
+            browserRepository.makeEssential(id, spaceId)
+            write?.invoke()
+        }
+        return synced
+    }
+
+    /** One drag can take several writes; they go out one at a time, in the order made. */
+    private val tabWrites = Mutex()
+
+    private fun writeThenReloadOnFailure(write: suspend () -> Unit) {
+        viewModelScope.launch {
+            runCatching { tabWrites.withLock { write() } }.onFailure { if (it !is CancellationException) reload() }
         }
     }
 

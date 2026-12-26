@@ -1,5 +1,6 @@
 package sleepy.haven.browser.sync
 
+import sleepy.haven.browser.data.NodeMove
 import android.content.Context
 import sleepy.haven.browser.data.AccountStore
 import sleepy.haven.browser.data.AppEvents
@@ -167,6 +168,8 @@ object SpacesSyncService {
             fetchedAtMillis = System.currentTimeMillis(),
             separateEssentialsPref = prefs.separateEssentials,
             normalTabsCapability = capability,
+            normalTabsPrefMissing =
+                prefs.normalTabsCapability == ZenSpaces.NormalTabsCapability.ABSENT && observedNormalItems > 0,
         )
     }
 
@@ -1028,9 +1031,18 @@ object SpacesSyncService {
      * together with it; the index is counted without the moved id, 0..size-1),
      * rewriting `children`. One conditional write, retried once.
      */
-    suspend fun reorderTabTo(context: Context, spaceId: String, id: String, section: List<String>, targetIndex: Int) {
-        if (AccountStore.isDemo(context)) {
+    suspend fun reorderTabTo(
+        context: Context,
+        spaceId: String,
+        id: String,
+        section: List<String>,
+        targetIndex: Int,
+    ) {
+        fun cacheOrder() {
             SnapshotCache.reorderCachedTab(id, section, targetIndex, spaceId, System.currentTimeMillis())
+        }
+        if (AccountStore.isDemo(context)) {
+            cacheOrder()
             AppEvents.emitSnapshotStale()
             return
         }
@@ -1039,17 +1051,18 @@ object SpacesSyncService {
                 ensureWritable(client)
                 for (attempt in 1..2) {
                     val read = client.getCollectionWithMetadata(collection)
-                    val space = parentRecord(null, spaceId, decryptedFrom(client, read.records))
-                        ?: throw SyncError.Conflict("reorder '$id': space record not found")
-                    val write = childrenWrite(space) { SpacesSyncEdits.movedTo(it, section, id, targetIndex) }
-                        ?: break
+                    val parent = parentRecord(null, spaceId, decryptedFrom(client, read.records))
+                        ?: throw SyncError.Conflict("reorder '$id': parent record not found")
+                    val write = childrenWrite(parent) {
+                        SpacesSyncEdits.movedTo(SpacesSyncEdits.union(it, section), section, id, targetIndex)
+                    } ?: break
                     val outcome = client.postRecords(collection, listOf(write), read.lastModified)
                     if (outcome is PostOutcome.Applied) break
                     if (attempt == 2) throw SyncError.Conflict("reorder '$id': write rejected")
                 }
             }
         }
-        SnapshotCache.reorderCachedTab(id, section, targetIndex, spaceId, System.currentTimeMillis())
+        cacheOrder()
         AppEvents.emitSnapshotStale()
     }
 
@@ -1398,6 +1411,206 @@ object SpacesSyncService {
      * already pinned is left untouched (the action is only offered on normal
      * tabs).
      */
+    /** Zen's default limit per container. */
+    private const val MAX_ESSENTIALS = 12
+
+    /**
+     * Makes a tab an essential: flags the record, takes it out of its space or
+     * folder, and adds it to the layout's bucket for its container. One
+     * conditional write, recomputed and retried once.
+     */
+    suspend fun makeEssential(context: Context, id: String, spaceId: String) {
+        if (AccountStore.isDemo(context)) {
+            SnapshotCache.makeCachedEssential(id, spaceId, System.currentTimeMillis())
+            AppEvents.emitSnapshotStale()
+            return
+        }
+        AccountStore.withClient(context) { client ->
+            withContext(Dispatchers.IO) {
+                ensureWritable(client)
+                for (attempt in 1..2) {
+                    val read = client.getCollectionWithMetadata(collection)
+                    val batch = essentialBatch(id, decryptedFrom(client, read.records))
+                    val outcome = client.postRecords(collection, batch, read.lastModified)
+                    if (outcome is PostOutcome.Applied) break
+                    if (attempt == 2) throw SyncError.Conflict("essential '$id': ${failureSummary(outcome)}")
+                }
+            }
+        }
+        SnapshotCache.makeCachedEssential(id, spaceId, System.currentTimeMillis())
+        AppEvents.emitSnapshotStale()
+    }
+
+    private fun essentialBatch(id: String, incoming: List<IncomingCleartext>): List<JSONObject> {
+        val tab = incoming.firstOrNull { it.id == id && it.kind == "tab" }
+            ?: throw SyncError.Conflict("essential '$id': tab record not found")
+        val tabData = JSONObject(tab.data.toString())
+            .put("essential", true)
+            .put("pinned", true)
+            .put("folderId", JSONObject.NULL)
+            .put("workspaceUuid", JSONObject.NULL)
+        val batch = mutableListOf(rewritten(tab, tabData))
+        val bucket = ZenSpaces.optStringOrNull(tab.data, "containerGuid")?.takeIf { it.isNotEmpty() } ?: "default"
+        for (rec in incoming) {
+            when (rec.kind) {
+                "space", "folder" -> childrenWrite(rec) { SpacesSyncEdits.removing(id, it) }?.let { batch.add(it) }
+                "layout" -> {
+                    val data = JSONObject(rec.data.toString())
+                    val essentials = data.optJSONObject("essentials") ?: JSONObject()
+                    val ids = stringList(essentials.optJSONArray(bucket))
+                    if (id in ids) continue
+                    if (ids.size >= MAX_ESSENTIALS) throw SyncError.Conflict("essential '$id': essentials are full")
+                    essentials.put(bucket, jsonArray(ids + id))
+                    batch.add(rewritten(rec, data.put("essentials", essentials)))
+                }
+            }
+        }
+        return batch
+    }
+
+    /** Writes a drag: the node's new parent and flags, and every list it left or joined. */
+    suspend fun moveNode(context: Context, move: NodeMove) {
+        val id = move.id
+        if (!AccountStore.isDemo(context)) {
+            writeEssentials(context, "move '$id'") { incoming ->
+                fun key(rec: IncomingCleartext) =
+                    ZenSpaces.optStringOrNull(rec.data, "${rec.kind}Id") ?: rec.id
+                val node = incoming.firstOrNull { it.kind in listOf("tab", "folder", "split") && key(it) == id }
+                    ?: throw SyncError.Conflict("move '$id': record not found")
+                val dest = parentRecord(move.folderId, move.spaceId, incoming)
+                    ?: throw SyncError.Conflict("move '$id': destination not found")
+                val folder: Any = move.folderId ?: JSONObject.NULL
+                fun placed(rec: IncomingCleartext): JSONObject {
+                    val data = JSONObject(rec.data.toString()).put("workspaceUuid", move.spaceId)
+                    data.put("folderId", folder).put("pinned", move.pinned)
+                    if (rec.kind == "tab") data.put("essential", false)
+                    return rewritten(rec, data)
+                }
+                val batch = mutableListOf<JSONObject>()
+                if (node.kind == "folder") {
+                    batch.add(
+                        rewritten(
+                            node,
+                            JSONObject(node.data.toString())
+                                .put("parentFolderId", folder)
+                                .put("workspaceUuid", move.spaceId),
+                        ),
+                    )
+                    // Everything inside follows the folder to another space.
+                    if (ZenSpaces.optStringOrNull(node.data, "workspaceUuid") != move.spaceId) {
+                        val inside = mutableSetOf(id)
+                        var grew = true
+                        while (grew) {
+                            grew = false
+                            for (rec in incoming) {
+                                val parent = ZenSpaces.optStringOrNull(
+                                    rec.data,
+                                    if (rec.kind == "folder") "parentFolderId" else "folderId",
+                                )
+                                if (parent in inside && key(rec) !in inside) {
+                                    inside.add(key(rec))
+                                    grew = true
+                                    batch.add(
+                                        rewritten(rec, JSONObject(rec.data.toString()).put("workspaceUuid", move.spaceId)),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    batch.add(placed(node))
+                }
+                if (node.kind == "split") {
+                    val members = stringList(node.data.optJSONArray("tabs"))
+                    incoming.filter { it.kind == "tab" && it.id in members }.forEach { batch.add(placed(it)) }
+                }
+                for (parent in incoming.filter { it.id != dest.id }) {
+                    childrenWrite(parent) { SpacesSyncEdits.removing(id, it) }?.let { batch.add(it) }
+                }
+                childrenWrite(dest) {
+                    SpacesSyncEdits.movedTo(SpacesSyncEdits.union(it, listOf(id)), move.section, id, move.index)
+                }?.let { batch.add(it) }
+                for (layout in incoming.filter { it.kind == "layout" }) {
+                    val data = JSONObject(layout.data.toString())
+                    val essentials = data.optJSONObject("essentials") ?: continue
+                    var changed = false
+                    for (bucket in essentials.keys().asSequence().toList()) {
+                        val ids = stringList(essentials.optJSONArray(bucket))
+                        if (id in ids) {
+                            essentials.put(bucket, jsonArray(ids - id))
+                            changed = true
+                        }
+                    }
+                    if (changed) batch.add(rewritten(layout, data))
+                }
+                batch
+            }
+        }
+        SnapshotCache.moveCachedNode(move, System.currentTimeMillis())
+        AppEvents.emitSnapshotStale()
+    }
+
+    /** Reorders the spaces themselves, in the layout record. */
+    suspend fun reorderSpaces(context: Context, id: String, section: List<String>, targetIndex: Int) {
+        if (AccountStore.isDemo(context)) return
+        writeEssentials(context, "reorder space '$id'") { incoming ->
+            incoming.filter { it.kind == "layout" }.mapNotNull { layout ->
+                val spaces = stringList(layout.data.optJSONArray("spaces"))
+                if (spaces.isEmpty()) return@mapNotNull null
+                val data = JSONObject(layout.data.toString())
+                data.put("spaces", jsonArray(SpacesSyncEdits.movedTo(spaces, section, id, targetIndex)))
+                rewritten(layout, data)
+            }
+        }
+        AppEvents.emitSnapshotStale()
+    }
+
+    /** Reorders one container's essentials, given as [section], in the layout record. */
+    suspend fun reorderEssential(context: Context, id: String, section: List<String>, targetIndex: Int) {
+        if (!AccountStore.isDemo(context)) {
+            writeEssentials(context, "reorder essential '$id'") { incoming ->
+                incoming.filter { it.kind == "layout" }.mapNotNull { layout ->
+                    val data = JSONObject(layout.data.toString())
+                    val essentials = data.optJSONObject("essentials") ?: JSONObject()
+                    // A tab the layout does not list yet (it was only flagged essential)
+                    // goes in its container's row, or its place would never be saved.
+                    val tab = incoming.firstOrNull { it.id == id && it.kind == "tab" } ?: return@mapNotNull null
+                    val bucket = essentials.keys().asSequence()
+                        .firstOrNull { key -> stringList(essentials.optJSONArray(key)).any { it in section } }
+                        ?: ZenSpaces.optStringOrNull(tab.data, "containerGuid")?.takeIf { it.isNotEmpty() }
+                        ?: "default"
+                    val ids = stringList(essentials.optJSONArray(bucket))
+                    essentials.put(bucket, jsonArray(SpacesSyncEdits.movedTo(ids, section, id, targetIndex)))
+                    data.put("essentials", essentials)
+                    rewritten(layout, data)
+                }
+            }
+        }
+        SnapshotCache.reorderCachedEssential(id, section, targetIndex, System.currentTimeMillis())
+        AppEvents.emitSnapshotStale()
+    }
+
+    /** One conditional write planned from a fresh read, recomputed and retried once. */
+    private suspend fun writeEssentials(
+        context: Context,
+        label: String,
+        plan: (List<IncomingCleartext>) -> List<JSONObject>,
+    ) {
+        AccountStore.withClient(context) { client ->
+            withContext(Dispatchers.IO) {
+                ensureWritable(client)
+                for (attempt in 1..2) {
+                    val read = client.getCollectionWithMetadata(collection)
+                    val batch = plan(decryptedFrom(client, read.records))
+                    if (batch.isEmpty()) break
+                    val outcome = client.postRecords(collection, batch, read.lastModified)
+                    if (outcome is PostOutcome.Applied) break
+                    if (attempt == 2) throw SyncError.Conflict("$label: ${failureSummary(outcome)}")
+                }
+            }
+        }
+    }
+
     suspend fun pinTab(context: Context, id: String, spaceId: String) {
         if (AccountStore.isDemo(context)) {
             SnapshotCache.pinCachedTab(id, spaceId, System.currentTimeMillis())

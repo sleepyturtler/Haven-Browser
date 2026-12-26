@@ -11,7 +11,9 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
+import sleepy.haven.browser.data.BlockCategory
 import sleepy.haven.browser.data.Boost
+import sleepy.haven.browser.data.ContentBlocking
 import sleepy.haven.browser.data.SiteBoosts
 import sleepy.haven.browser.engine.GeckoPage
 
@@ -100,7 +102,12 @@ object HavenCore {
             nativeApp: String,
             message: Any,
             sender: WebExtension.MessageSender,
-        ): GeckoResult<Any>? = null
+        ): GeckoResult<Any>? {
+            if ((message as? JSONObject)?.optString("type") != "consent.check") return null
+            // The top page's site decides, for its frames too.
+            val host = android.net.Uri.parse(page.url).host
+            return GeckoResult.fromValue(ContentBlocking.settings.value.isOn(BlockCategory.COOKIE_BANNERS, host))
+        }
     }
 
     // The page being zapped, if any: the browser's own bar gets out of the way while it is.
