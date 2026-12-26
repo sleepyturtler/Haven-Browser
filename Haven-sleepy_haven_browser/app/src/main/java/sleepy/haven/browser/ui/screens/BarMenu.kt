@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Laptop
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
@@ -124,7 +125,7 @@ internal fun ExpandedMenu(
     val hasPage = effectiveUrl.isNotBlank() && effectiveUrl != "about:blank"
     // A WebView page runs the translation script; a Gecko page translates on the device.
     val canTranslate = effectiveUrl.startsWith("http://") || effectiveUrl.startsWith("https://")
-    val toolsCount = if (translationActive) 5 else 4
+    val toolsCount = if (translationActive) 7 else 6
     var translationOptionsExpanded by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -386,6 +387,29 @@ internal fun ExpandedMenu(
                     )
                 },
             )
+            HorizontalDivider(color = zen.ink.copy(alpha = 0.08f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+            ZenMenuItem(
+                text = { Text(stringResource(R.string.browser_copy_uncleaned_link)) },
+                onClick = onCopyOriginalLink,
+                index = toolsCount - 2,
+                count = toolsCount,
+                leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
+                enabled = hasPage,
+            )
+            HorizontalDivider(color = zen.ink.copy(alpha = 0.08f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+            ZenMenuItem(
+                text = { Text(stringResource(R.string.browser_copy_markdown_link)) },
+                onClick = {
+                    val url = sleepy.haven.browser.data.cleanUrl(effectiveUrl)
+                    copyLink(context, markdownLink(state.currentTitle, url))
+                    viewModel.collapseMenu()
+                    viewModel.confirmCopied()
+                },
+                index = toolsCount - 1,
+                count = toolsCount,
+                leadingIcon = { Icon(Icons.Outlined.Code, contentDescription = null) },
+                enabled = hasPage,
+            )
         }
 
         if (blockingCard != BlockingCard.Hidden) {
@@ -396,6 +420,17 @@ internal fun ExpandedMenu(
             )
         }
     }
+}
+
+/** `[title](url)`, escaped so brackets in either part don't break the link. */
+private fun markdownLink(title: String, url: String): String {
+    val label = title.ifBlank { url }
+        .replace("\n", " ")
+        .replace("\\", "\\\\")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+    val target = url.replace("(", "%28").replace(")", "%29")
+    return "[$label]($target)"
 }
 
 private val translationLanguageChoices = listOf(

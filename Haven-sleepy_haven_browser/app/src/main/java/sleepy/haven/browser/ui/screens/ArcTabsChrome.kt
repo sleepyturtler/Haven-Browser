@@ -200,22 +200,7 @@ private fun DropSwitch(
     onPick: (ZenSpaces.ZenSpace) -> Unit,
 ) {
     val zen = LocalZenColors.current
-    // Grows as it appears, like the tabs panel's switcher when held. The sizes
-    // themselves grow, not a layer, so the drop bounds stay true to what is seen.
-    val grow = remember { Animatable(1f) }
-    LaunchedEffect(Unit) { grow.animateTo(1.3f, spring(dampingRatio = 0.6f, stiffness = 500f)) }
-    Column(
-        Modifier.fillMaxWidth().padding(end = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // Always takes its line, so the slots don't move when a name shows.
-        Text(
-            text = spaces.firstOrNull { it.id == hover }?.name.orEmpty(),
-            style = ZenType.rounded(14, FontWeight.SemiBold),
-            color = zen.ink,
-            maxLines = 1,
-            modifier = Modifier.padding(bottom = 6.dp),
-        )
+    Box(Modifier.fillMaxWidth().padding(end = 16.dp), contentAlignment = Alignment.Center) {
         Row(
             Modifier
                 .clip(RoundedCornerShape(50))
@@ -231,15 +216,15 @@ private fun DropSwitch(
                         .clip(RoundedCornerShape(50))
                         .background(if (space.id == hover) zen.ink.copy(alpha = 0.16f) else Color.Transparent)
                         .clickable { onPick(space) }
-                        .height(48.dp * grow.value)
-                        .padding(horizontal = 14.dp * grow.value),
+                        .height(48.dp)
+                        .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     val icon = space.icon
                     if (space.id.startsWith("pc:") || icon.isNullOrEmpty()) {
                         Text(space.name, style = ZenType.rounded(14, FontWeight.SemiBold), color = zen.ink, maxLines = 1)
                     } else {
-                        ZenIconView(icon = icon, size = 22.dp * grow.value, foreground = zen.ink)
+                        ZenIconView(icon = icon, size = 22.dp, foreground = zen.ink)
                     }
                 }
             }
