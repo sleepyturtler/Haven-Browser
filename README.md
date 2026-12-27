@@ -14,8 +14,10 @@ sync your spaces, pinned tabs, folders, and essentials.
 
 
 ### Credits
-- This repo was originally a fork of [Tara Browser by Kjell6](https://github.com/Kjell6/Tara-Browser). A lot of the code comes from that repo.
-- This browser is HEAVILY inspired by Arc Search.
+- This repo was originally a fork of [Tara Browser by Kjell6](https://github.com/Kjell6/Tara-Browser). A lot of the code comes from that repo, and I owe massive credit to the developer for giving a good base to work off of.
+- This browser is HEAVILY inspired by Arc Search, in a lot of it's ui, features.
+- Haven takes a lot of inspiration from Zen browser for features like boosts, Zen sync. We are not affiliated with Zen.
+- We are not affiliated with Mozilla.
 
 
 ### Obtanium
