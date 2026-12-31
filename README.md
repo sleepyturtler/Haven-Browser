@@ -1,6 +1,7 @@
 <div align="center">
 
-  <img src="path/to/your-icon.png" alt="Haven logo" width="140" />
+  <img width="100" height="100" alt="image" src="https://github.com/user-attachments/assets/e83149ae-843d-4692-89a7-b7805f719666" />
+
 
   <h1>Haven</h1>
 
