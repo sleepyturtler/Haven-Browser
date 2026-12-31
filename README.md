@@ -21,13 +21,16 @@
     <a href="https://github.com/sleepyturtler/Haven-Browser/blob/main/LICENSE">
       <img src="https://img.shields.io/github/license/sleepyturtler/Haven-Browser?style=for-the-badge&label=license" alt="License" />
     </a>
-  </p>
+   <a href="https://byearc.com/award/#phone/">
+  <img src="https://img.shields.io/badge/byearc-Vote_in_Pick_2027-0059FF?style=for-the-badge" alt="Vote for Haven on byearc" />
+</a>
 
   <p>
     <a href="https://github.com/sleepyturtler/Haven-Browser/releases"><strong>All releases</strong></a>
     •
     <a href="https://github.com/sleepyturtler/Haven-Browser/releases/latest"><strong>Download</strong></a>
   </p>
+ 
 
 </div>
 
