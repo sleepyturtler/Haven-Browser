@@ -1,13 +1,42 @@
-# Haven for Android
+<div align="center">
 
-Haven brings the spaces and tabs from Zen Browser's desktop sidebar to your
-Android device. Sign in with the same Mozilla account you use on desktop to
-sync your spaces, pinned tabs, folders, and essentials.
+  <img src="path/to/your-icon.png" alt="Haven logo" width="140" />
 
-<img width="11336" height="4303" alt="haven readme" src="https://github.com/user-attachments/assets/403ea907-9f29-4c21-8a26-fba7efd3b45c" />
+  <h1>Haven</h1>
 
+  <p>
+    <strong>Haven - the calmest place to browse</strong><br />
+    A clean, one-handed Android browser that syncs with Zen Browser.
+  </p>
+
+  <p>
+    <a href="https://github.com/sleepyturtler/Haven-Browser/releases/latest">
+      <img src="https://img.shields.io/github/v/release/sleepyturtler/Haven-Browser?include_prereleases&style=for-the-badge&label=release&color=e05d44" alt="Latest release" />
+    </a>
+    <a href="https://github.com/sleepyturtler/Haven-Browser/releases">
+      <img src="https://img.shields.io/github/downloads/sleepyturtler/Haven-Browser/total?style=for-the-badge&label=downloads&color=4c1" alt="Total downloads" />
+    </a>
+    <br />
+    <a href="https://github.com/sleepyturtler/Haven-Browser/blob/main/LICENSE">
+      <img src="https://img.shields.io/github/license/sleepyturtler/Haven-Browser?style=for-the-badge&label=license" alt="License" />
+    </a>
+  </p>
+
+  <p>
+    <a href="https://github.com/sleepyturtler/Haven-Browser/releases"><strong>All releases</strong></a>
+    •
+    <a href="https://github.com/sleepyturtler/Haven-Browser/releases/latest"><strong>Download</strong></a>
+  </p>
+
+</div>
+
+---
+
+## ✨ Features
 
 ## Why Haven?
+<img width="11336" height="4303" alt="haven readme" src="https://github.com/user-attachments/assets/403ea907-9f29-4c21-8a26-fba7efd3b45c" />
+
 - Ever opened Chrome and got flooded with a bunch of articles, a cluttered home page and a thousand buttons? Haven is built a no nonsense, minimal but powerful mobile browser that allows you to search the moment you open the app. From my own tests, Haven launches around 2x as fast as Arc Search, and 30% faster than Google Chrome, allowing you to start typing in the blink of an eye.
 - If you used Arc Search, Haven will feel familiar, but it Haven expands on the things that Arc Search did well, and fixes the things it did badly. Gone are the days of sending your data to unknows AI servers for summaries, with Haven you can use your own local models, Gemini Nano or any OpenAI-compatible cloud server.
 - And if you use Zen browser, your Zen tabs will sync across to your phone, and you can send any tab to your desktop with a simple swipe.
