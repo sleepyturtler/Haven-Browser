@@ -32,13 +32,21 @@
 </div>
 
 ---
+## Screenshots 
+| | | | 
+| :---: | :---: | :---: |
+| <img width="260" alt="3-button dock" src="https://github.com/user-attachments/assets/00ed3f40-9e84-4b35-8a0c-fb85b47464b1" /> | <img width="260" alt="3-dot menu" src="https://github.com/user-attachments/assets/048103d8-6d76-43c7-a549-a56914df26db" /> | <img width="260" alt="3-dot menu" src="https://github.com/user-attachments/assets/e214450b-23d0-4b3d-8a50-a56f77b5ebac" />
+| Open Page | 3-dot menu | New Tab Menu
+| <img width="260" alt="Ask page summary" src="https://github.com/user-attachments/assets/d6d3a41a-25b1-4069-a209-10c0d6f51f6f" /> | <img width="260" alt="Ask Page" src="https://github.com/user-attachments/assets/ca4a2ccb-02a1-4957-a2ab-b6d287782b15" /> | <img width="260" alt="Voice Mode" src="https://github.com/user-attachments/assets/2a2ede4a-d07b-46b0-a483-9b3bddfb2078" />
+| Page Summary | Ask Page | Voice Mode |
+| <img width="260" alt="Tab Cards" src="https://github.com/user-attachments/assets/3e989e37-36da-405d-8022-55beb7811dc1" /> | <img width="260" alt="Ask Page" src="https://github.com/user-attachments/assets/a33d7d54-1015-495f-be80-bcb3220bed67" /> |
+| Tab Cards | Zen and Firefox Sync |
 
-## ✨ Features
 
 ## Why Haven?
 <img width="11336" height="4303" alt="haven readme" src="https://github.com/user-attachments/assets/403ea907-9f29-4c21-8a26-fba7efd3b45c" />
 
-- Ever opened Chrome and got flooded with a bunch of articles, a cluttered home page and a thousand buttons? Haven is built a no nonsense, minimal but powerful mobile browser that allows you to search the moment you open the app. From my own tests, Haven launches around 2x as fast as Arc Search, and 30% faster than Google Chrome, allowing you to start typing in the blink of an eye.
+- Ever opened Chrome and got flooded with a bunch of articles, a cluttered home page and a thousand buttons? Haven is built as a no nonsense, minimal but powerful mobile browser that allows you to search the moment you open the app. From my own tests, Haven launches around 2x as fast as Arc Search, and 30% faster than Google Chrome, allowing you to start typing in the blink of an eye.
 - If you used Arc Search, Haven will feel familiar, but it Haven expands on the things that Arc Search did well, and fixes the things it did badly. Gone are the days of sending your data to unknows AI servers for summaries, with Haven you can use your own local models, Gemini Nano or any OpenAI-compatible cloud server.
 - And if you use Zen browser, your Zen tabs will sync across to your phone, and you can send any tab to your desktop with a simple swipe.
 
