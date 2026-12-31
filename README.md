@@ -39,8 +39,8 @@
 | Open Page | 3-dot menu | New Tab Menu
 | <img width="260" alt="Ask page summary" src="Docs/AI Summary.webp" /> | <img width="260" alt="Ask Page" src="Docs/Ask Page.webp" /> | <img width="260" alt="Voice Mode" src="Docs/Voice Mode.webp" />
 | Page Summary | Ask Page | Voice Mode |
-| <img width="260" alt="Tab Cards" src="https://github.com/user-attachments/assets/3e989e37-36da-405d-8022-55beb7811dc1" /> | <img width="260" alt="Ask Page" src="https://github.com/user-attachments/assets/a33d7d54-1015-495f-be80-bcb3220bed67" /> |
-| Tab Cards | Zen and Firefox Sync |
+| <img width="260" alt="Tab Cards" src="Docs/Tab Cards.webp" /> | <img width="260" alt="Ask Page" src="Docs/Desktop Tabs.webp" /> | <img width="260" alt="Ask Page" src="Docs/Boosts.webp" /> |
+| Tab Cards | Zen and Firefox Sync | Boosts |
 
 
 ## Why Haven?
