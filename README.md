@@ -1,6 +1,6 @@
 <div align="center">
 
-  <img width="100" height="100" alt="image" src="https://github.com/user-attachments/assets/e83149ae-843d-4692-89a7-b7805f719666" />
+  <img width="100" height="100" alt="image" src="Haven-sleepy_haven_browser/app/src/main/res/drawable-nodpi/haven_launcher.png" />
 
 
   <h1>Haven</h1>
