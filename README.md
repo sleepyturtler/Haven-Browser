@@ -24,6 +24,11 @@
    <a href="https://byearc.com/award/#phone/">
   <img src="https://img.shields.io/badge/byearc-Vote_in_Pick_2027-0059FF?style=for-the-badge" alt="Vote for Haven on byearc" />
 </a>
+<a href="https://handset-api.handset-store.workers.dev/a/haven-browser">
+  <img src="https://img.shields.io/badge/GET%20IT%20ON%20HANDSET-2B6CB0?style=for-the-badge" alt="Get it on Handset" />
+</a>
+
+
 
   <p>
     <a href="https://github.com/sleepyturtler/Haven-Browser/releases"><strong>All releases</strong></a>
